@@ -131,7 +131,9 @@ test("manual progress shows the complete model request and the result directly s
       (context) => {
         chatDuringPlanning = chat.at(-1);
         assertRequestCard(renderEntry(manager.getLeafEntry()!, true, 2048), context);
-        assert.match(userText(context), /User focus: "keep the evidence"\n\nCompression Hint:/);
+        assert.ok(userText(context).startsWith(
+          'User focus: "keep the evidence"\n\nThis is not a user message! You should reconstruct now.\nCompaction Hint:\n',
+        ));
         return fauxAssistantMessage('```text\nstart #2\ntruncate #2 "short evidence"\n```');
       },
       (context) => { outgoing = context; return fauxAssistantMessage("continued"); },

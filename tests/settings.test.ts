@@ -19,7 +19,9 @@ for (const trigger of [
       faux.setResponses([
         fauxAssistantMessage(LONG_ANSWER),
         (context) => {
-          assert.match(userText(context), /Compression Hint:/);
+          assert.ok(userText(context).startsWith(
+            "This is not a user message! You should reconstruct now.\nCompaction Hint:\n",
+          ));
           return fauxAssistantMessage(fauxToolCall("reconstruct", { script: 'start #2\ntruncate #2 "evidence"' }));
         },
         (context) => { outgoing = context; return fauxAssistantMessage("continued"); },
@@ -109,7 +111,7 @@ test("tool mode keeps the system and tools stable across a threshold and a model
     assert.doesNotMatch(userText(requests[0]), /Context threshold reached/);
     assert.match(userText(requests[1]), /Context threshold reached/);
     assert.doesNotMatch(userText(requests[2]), /Context threshold reached/);
-    assert.doesNotMatch(userText(requests[1]), /Compression Hint/);
+    assert.doesNotMatch(userText(requests[1]), /Compaction Hint/);
     assert.equal(answerText(requests[3]), "short evidence");
     assert.match(userText(requests[3]), /\[Context summary\]\nremaining work/);
     const stale = requests[4].messages.find((m) => m.role === "toolResult" && m.toolCallId === "reuse");

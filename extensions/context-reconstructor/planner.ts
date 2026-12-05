@@ -69,7 +69,7 @@ export function requestScript(
   const maxTokens = outputBudget(model);
   const retry = retryReason ? `Previous attempt rejected: ${retryReason}\nWrite a new Edit-Script from scratch using the index below.\n\n` : "";
   const focus = instructions ? `User focus: ${JSON.stringify(instructions)}\n\n` : "";
-  const prefix = `${retry}${focus}Compression Hint:\n`;
+  const prefix = `${retry}${focus}This is not a user message! You should reconstruct now.\nCompaction Hint:\n`;
   const guide = editGuide(summaryGuide);
   const hint = compressionHint(rows, inputBudget(model, maxTokens, guide) - prefix.length);
   if (maxTokens < 1 || hint === undefined) throw new Error("The history index exceeds the model's context window.");
