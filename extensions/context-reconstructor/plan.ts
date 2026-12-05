@@ -84,8 +84,10 @@ function toolSpans(rows: readonly Row[], edits: ReadonlyMap<string, Edit>): Span
 
 export function resolvePlan(
   source: string, rows: readonly Row[],
-): { record: RecordData } | { reason: string } {
-  const { instructions, summary, skipped } = parseScript(source, rows);
+): { record: RecordData } | { reason: string; repair?: true } {
+  const parsed = parseScript(source, rows);
+  if ("reason" in parsed) return parsed;
+  const { instructions, summary, skipped } = parsed;
   const edits = new Map<string, Edit>();
   let reverted = false;
   for (const { op, from, to, range, text } of instructions) {
@@ -122,6 +124,6 @@ export function resolvePlan(
   }
   if (edits.size || summary) return { record: { version: 1, edits: [...edits], summary } };
   if (reverted) return { reason: "Skipped changes that would break a tool exchange." };
-  if (skipped) return { reason: "Skipped invalid, conflicting, or protected edits." };
+  if (skipped) return { reason: skipped };
   return { reason: "The model chose to keep all entries." };
 }

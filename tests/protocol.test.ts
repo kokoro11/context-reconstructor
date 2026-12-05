@@ -91,6 +91,10 @@ test("malformed, conflicting, protected, and out-of-range directives keep their 
   assert.equal(rendered.at(-1), rows[7].message);
   assert.ok("reason" in resolvePlan("start #1\ndrop #1\nstart #2\nsummary>\nignore", rows));
   assert.ok("reason" in resolvePlan("drop #1\nsummary>\nignore", rows));
+  const badRange = resolvePlan("start #5\ndrop #5~#6", rows);
+  assert.ok("reason" in badRange);
+  assert.match(badRange.reason, /#A~B/);
+  assert.equal(badRange.repair, undefined);
 });
 
 test("invalid tool edits preserve both sides without discarding unrelated edits", () => {

@@ -11,11 +11,14 @@ export interface Instruction {
 interface Script {
   instructions: Instruction[];
   summary?: string;
-  skipped: boolean;
+  skipped?: string;
 }
 
+const INVALID_EDITS = "Skipped invalid, conflicting, or protected edits.";
 const START = /^start[ \t]+#(\d+)$/;
 const EDIT = /^(keep|truncate|drop)[ \t]+#(\d+)(?:~(\d+))?(?:[ \t]+("(?:[^"\\]|\\.)*"))?$/;
+const SCRIPT_OPENING = /^(?:(?:start|keep|truncate|drop)[ \t]+#\d+|summary>$)/;
+const EXTRA_RANGE_HASH = /^(?:keep|truncate|drop)[ \t]+#\d+~#\d+/;
 
 export function extractTextScript(text: string): string | undefined {
   const payload = text.trimStart();
@@ -23,16 +26,20 @@ export function extractTextScript(text: string): string | undefined {
   const script = (fenced?.[1] ?? payload).trimStart();
   const newline = script.indexOf("\n");
   const firstLine = newline === -1 ? script : script.slice(0, newline);
-  return START.test(firstLine.trimEnd()) ? script : undefined;
+  return SCRIPT_OPENING.test(firstLine.trimEnd()) ? script : undefined;
 }
 
-export function parseScript(source: string, rows: readonly { protected: boolean }[]): Script {
+export function parseScript(
+  source: string, rows: readonly { protected: boolean }[],
+): Script | { reason: string; repair?: true } {
   const lines = source.split(/\r?\n/);
   const first = lines.findIndex((line) => line.trim() !== "");
   const startMatch = first === -1 ? null : START.exec(lines[first].trim());
-  if (!startMatch) return { instructions: [], skipped: true };
+  if (!startMatch) return { reason: "The first line must be start #N.", repair: true };
   const start = Number(startMatch[1]);
-  if (!Number.isSafeInteger(start) || start > rows.length) return { instructions: [], skipped: true };
+  if (!Number.isSafeInteger(start) || start > rows.length) {
+    return { reason: `The start line must use an index from #0 to #${rows.length}.` };
+  }
 
   const protectedCount = new Uint32Array(rows.length + 1);
   for (let i = 0; i < rows.length; i++) {
@@ -41,21 +48,21 @@ export function parseScript(source: string, rows: readonly { protected: boolean 
 
   const candidates: Instruction[] = [];
   let summary: string | undefined;
-  let skipped = false;
+  let skipped: string | undefined;
   for (let i = first + 1; i < lines.length; i++) {
     const line = lines[i].trim();
     if (!line) continue;
     if (line === "summary>") {
       const body = lines.slice(i + 1).join("\n");
       if (start < rows.length && body.trim()) summary = body;
-      else skipped = true;
+      else skipped ??= INVALID_EDITS;
       break;
     }
     // An ambiguous prefix invalidates the script, including its summary.
-    if (/^start\b/.test(line)) return { instructions: [], skipped: true };
+    if (/^start\b/.test(line)) return { reason: "The edit plan must have exactly one start line." };
     const match = EDIT.exec(line);
     if (!match) {
-      skipped = true;
+      skipped ??= EXTRA_RANGE_HASH.test(line) ? "Write ranges as #A~B, with no # before the second number." : INVALID_EDITS;
       continue;
     }
     const op = match[1] as Instruction["op"];
@@ -63,19 +70,19 @@ export function parseScript(source: string, rows: readonly { protected: boolean 
     const to = match[3] === undefined ? from : Number(match[3]);
     if (from < start || from > to || to >= rows.length ||
         (op !== "keep" && protectedCount[to + 1] !== protectedCount[from])) {
-      skipped = true;
+      skipped ??= INVALID_EDITS;
       continue;
     }
     let text: string | undefined;
     if (match[4] !== undefined) {
       if (op !== "truncate") {
-        skipped = true;
+        skipped ??= INVALID_EDITS;
         continue;
       }
       try {
         text = JSON.parse(match[4]) as string;
       } catch {
-        skipped = true;
+        skipped ??= INVALID_EDITS;
         continue;
       }
     }
@@ -92,7 +99,7 @@ export function parseScript(source: string, rows: readonly { protected: boolean 
     while (j < candidates.length && candidates[j].from <= end) {
       end = Math.max(end, candidates[j++].to);
     }
-    if (j > i + 1) skipped = true;
+    if (j > i + 1) skipped ??= INVALID_EDITS;
     else if (instruction.op !== "keep") instructions.push(instruction);
     i = j;
   }

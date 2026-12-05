@@ -11,7 +11,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { indexHistory, readRecord, RECORD_TYPE, renderHistory, type Row } from "./history.ts";
 import { resolvePlan } from "./plan.ts";
-import { requestScript } from "./planner.ts";
+import { requestCorrection, requestScript } from "./planner.ts";
 import { NOTICE_TYPE, registerTranscript, type CardDetail } from "./transcript.ts";
 
 type Reconstruction =
@@ -19,9 +19,10 @@ type Reconstruction =
   | { status: "unchanged" | "cancelled" | "failed"; reason: string; detail?: CardDetail };
 
 function historyTip(manager: ExtensionContext["sessionManager"]): string | undefined {
-  // A progress or busy notice advances Pi's leaf without changing the indexed history.
+  // Our notices and planner usage advance the leaf without changing the indexed history.
   let entry = manager.getLeafEntry();
-  while (entry?.type === "custom" && entry.customType === NOTICE_TYPE) {
+  while ((entry?.type === "custom" && entry.customType === NOTICE_TYPE) ||
+         (entry?.type === "usage" && entry.kind === RECORD_TYPE)) {
     entry = entry.parentId ? manager.getEntry(entry.parentId) : undefined;
   }
   return entry?.id;
@@ -97,29 +98,38 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     active = controller;
     const signal = ctx.signal ? AbortSignal.any([ctx.signal, controller.signal]) : controller.signal;
     try {
-      const plan = await requestScript(ctx, model, rows, signal, instructions, limit === undefined
-        ? (text) => notice("Asking the model for an edit plan…", "info", { kind: "index", text })
-        : undefined);
-      signal.throwIfAborted();
-      if (historyTip(ctx.sessionManager) !== tip || ctx.model !== model) {
-        return { status: "cancelled", reason: "The conversation or model changed during planning. Run /reconstruct again." };
+      let correction: { script: string; reason: string } | undefined;
+      for (;;) {
+        const plan = correction
+          ? await requestCorrection(ctx, model, signal, correction.reason, correction.script)
+          : await requestScript(ctx, model, rows, signal, instructions, limit === undefined
+            ? (text) => notice("Asking the model for an edit plan…", "info", { kind: "index", text })
+            : undefined);
+        signal.throwIfAborted();
+        if (historyTip(ctx.sessionManager) !== tip || ctx.model !== model) {
+          return { status: "cancelled", reason: "The conversation or model changed during planning. Run /reconstruct again." };
+        }
+        const { response } = plan;
+        pi.appendUsage({ kind: RECORD_TYPE, model: response.model, provider: response.provider, usage: response.usage });
+        if ("reason" in plan) {
+          return { status: "unchanged", reason: plan.reason, detail: plan.reply ? { kind: "reply", text: plan.reply } : undefined };
+        }
+        const resolved = resolvePlan(plan.script, rows);
+        if ("reason" in resolved) {
+          const detail = { kind: "script" as const, text: plan.script };
+          if (!resolved.repair || correction) return { status: "unchanged", reason: resolved.reason, detail };
+          correction = { script: plan.script, reason: resolved.reason };
+          if (limit === undefined) notice(`${resolved.reason} Asking for a corrected plan…`, "warning", detail);
+          continue;
+        }
+        const { record } = resolved;
+        if (limit !== undefined && contextTokens(renderHistory(rows, new Map(record.edits), record.summary)) >= limit) {
+          return { status: "unchanged", reason: "The edit plan would not reduce the context size." };
+        }
+        pi.appendEntry(RECORD_TYPE, { ...record, script: plan.script });
+        editTime = Date.now();
+        return { status: "applied" };
       }
-      const { response } = plan;
-      pi.appendUsage({ kind: RECORD_TYPE, model: response.model, provider: response.provider, usage: response.usage });
-      if ("reason" in plan) {
-        return { status: "unchanged", reason: plan.reason, detail: plan.reply ? { kind: "reply", text: plan.reply } : undefined };
-      }
-      const resolved = resolvePlan(plan.script, rows);
-      if ("reason" in resolved) {
-        return { status: "unchanged", reason: resolved.reason, detail: { kind: "script", text: plan.script } };
-      }
-      const { record } = resolved;
-      if (limit !== undefined && contextTokens(renderHistory(rows, new Map(record.edits), record.summary)) >= limit) {
-        return { status: "unchanged", reason: "The Edit-Script would not reduce the context size." };
-      }
-      pi.appendEntry(RECORD_TYPE, { ...record, script: plan.script });
-      editTime = Date.now();
-      return { status: "applied" };
     } catch (error) {
       if (signal.aborted) return { status: "cancelled", reason: "Reconstruction was cancelled." };
       return { status: "failed", reason: error instanceof Error ? error.message : String(error) };

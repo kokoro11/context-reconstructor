@@ -36,4 +36,4 @@ The next step is to test the resumed session.
 - `keep` retains the original entry. `truncate` without text keeps only its opening stub. Quoted text replaces one entry or turns a whole range into one summary. `drop` removes the selected entries.
 - `summary>` appends a multiline summary. Previous summaries appear in the next index and can be edited again.
 
-Protected entries, unmentioned entries, and invalid edits stay intact. Tool edits that would leave an invalid call/result exchange also stay intact. Automatic reconstruction protects the latest user message and applies only edits that reduce the estimated context size.
+If the model omits a valid `start` line, the extension asks for a corrected plan once. Protected entries, unmentioned entries, and invalid edits stay intact. Tool edits that would leave an invalid call/result exchange also stay intact. Automatic reconstruction protects the latest user message and applies only edits that reduce the estimated context size.

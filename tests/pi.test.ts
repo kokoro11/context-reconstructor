@@ -224,6 +224,57 @@ test("manual reconstruction explains in chat why it kept the context unchanged o
   }
 });
 
+test("requests one format correction before applying a plan without a start line", async () => {
+  const { session, manager, faux, chat } = await fixture(false);
+  const broken = "keep #0\ndrop #1~#2\nsummary>\nThe earlier exchange is complete.";
+  const corrected = "start #1\ndrop #1~2\nsummary>\nThe earlier exchange is complete.";
+  try {
+    const requests: TranscriptContext[] = [];
+    faux.setResponses([
+      (context) => { requests.push(context); return fauxAssistantMessage(LONG_ANSWER); },
+      plan(broken),
+      (context) => {
+        assert.match(userText(context), /first line must be start #N/i);
+        assert.ok(userText(context).includes(broken));
+        assert.equal(manager.getBranch().some((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE), false);
+        return plan(corrected);
+      },
+      (context) => { requests.push(context); return fauxAssistantMessage("continued"); },
+    ]);
+    await session.prompt("completed request");
+    await session.prompt("/reconstruct");
+    assert.ok(chat.some((line) => /asking for a corrected plan/i.test(line)));
+    assert.match(chat.at(-1) ?? "", /2 entries edited/);
+    await session.prompt("continue");
+    assert.deepEqual(requests[1].messages[0], requests[0].messages[0]);
+    assert.equal(answerText(requests[1]), "");
+    assert.equal(userText(requests[1]), "[Context summary]\nThe earlier exchange is complete.\ncontinue");
+  } finally {
+    session.dispose();
+  }
+});
+
+test("keeps the original history when the format correction still has no start line", async () => {
+  const { session, faux, manager, chat } = await fixture(false);
+  try {
+    let outgoing!: TranscriptContext;
+    faux.setResponses([
+      fauxAssistantMessage(LONG_ANSWER),
+      fauxAssistantMessage("drop #2"),
+      plan("keep #0\ndrop #2"),
+      (context) => { outgoing = context; return fauxAssistantMessage("continued"); },
+    ]);
+    await session.prompt("initial request");
+    await session.prompt("/reconstruct");
+    assert.match(chat.at(-1) ?? "", /first line must be start #N/i);
+    assert.equal(manager.getBranch().some((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE), false);
+    await session.prompt("continue");
+    assert.equal(answerText(outgoing), LONG_ANSWER);
+  } finally {
+    session.dispose();
+  }
+});
+
 test("discard an in-flight plan when the active branch changes", async () => {
   const { session, faux, manager, errors } = await fixture(false);
   try {
