@@ -7,6 +7,7 @@ import { estimateTokens, type SessionProjection } from "@earendil-works/pi-codin
 
 export const RECORD_TYPE = "context-reconstructor";
 type AssistantBlock = AssistantMessage["content"][number];
+type ThinkingBlock = Extract<AssistantBlock, { type: "thinking" }>;
 type Role = "SYSTEM" | "USER" | "ASSISTANT" | "THINK" | "TOOLCALL" | "TOOLRESULT" | "SUMMARY" | "BASH" | "CUSTOM";
 export type Edit = { text: string; summary?: true } | null;
 
@@ -25,7 +26,10 @@ export interface Row {
   message: AgentMessage;
   block?: AssistantBlock;
   edit?: NonNullable<Edit>;
+  reasoningTokens?: number;
 }
+
+const REDACTED_PLACEHOLDER = "[Reasoning redacted]";
 
 const ROLES = {
   system: "SYSTEM",
@@ -60,6 +64,16 @@ function summaryMessage(summary: string, timestamp: number): AgentMessage {
   };
 }
 
+function onlyThinkingIndex(content: readonly AssistantBlock[]): number {
+  let index = -1;
+  for (let i = 0; i < content.length; i++) {
+    if (content[i].type !== "thinking") continue;
+    if (index !== -1) return -1;
+    index = i;
+  }
+  return index;
+}
+
 export function indexHistory(projection: SessionProjection): Row[];
 export function indexHistory(projection: SessionProjection, request: readonly AgentMessage[]): Row[] | undefined;
 export function indexHistory(projection: SessionProjection, request?: readonly AgentMessage[]): Row[] | undefined {
@@ -79,11 +93,11 @@ export function indexHistory(projection: SessionProjection, request?: readonly A
 
   const rows: Row[] = [];
   let messageIndex = 0;
-  const add = (key: string, role: Role, message: AgentMessage, block?: AssistantBlock) => {
+  const add = (key: string, role: Role, message: AgentMessage, block?: AssistantBlock, reasoningTokens?: number) => {
     const protectedRow = role === "SYSTEM";
     const edit = protectedRow ? undefined : edits.get(key);
     if (edit === null) return;
-    rows.push({ key, role: edit?.summary ? "SUMMARY" : role, protected: protectedRow, message, block, edit });
+    rows.push({ key, role: edit?.summary ? "SUMMARY" : role, protected: protectedRow, message, block, edit, reasoningTokens });
   };
   if (projection.messages[0]?.role !== "system") {
     // An empty or legacy branch may have no saved system entry yet.
@@ -96,9 +110,13 @@ export function indexHistory(projection: SessionProjection, request?: readonly A
       if (message.role === "bashExecution" && message.excludeFromContext) continue;
       const key = `${sourceEntry.id}:${i}`;
       if (message.role === "assistant" && message.content.length) {
+        // Provider usage is per response. It belongs to a row only if it describes one THINK block.
+        const reasoning = message.usage.reasoning;
+        const thinkingIndex = reasoning === undefined ? -1 : onlyThinkingIndex(message.content);
         for (let j = 0; j < message.content.length; j++) {
           const block = message.content[j];
-          add(`${key}:${j}`, block.type === "thinking" ? "THINK" : block.type === "toolCall" ? "TOOLCALL" : "ASSISTANT", message, block);
+          const role = block.type === "thinking" ? "THINK" : block.type === "toolCall" ? "TOOLCALL" : "ASSISTANT";
+          add(`${key}:${j}`, role, message, block, j === thinkingIndex ? reasoning : undefined);
         }
       } else {
         add(key, ROLES[message.role], message);
@@ -124,11 +142,17 @@ function contentHead(content: string | readonly (TextContent | { type: "image" }
   return text;
 }
 
+function thinkingText(block: ThinkingBlock): string {
+  // Pi's Anthropic and Bedrock adapters use this marker for opaque payloads.
+  // Bedrock can also supply text in the same block. Keep that text for the preview.
+  return block.redacted ? block.thinking.replace(REDACTED_PLACEHOLDER, "").trim() : block.thinking;
+}
+
 export function rowHead(row: Row, limit: number): string {
   if (row.edit) return row.edit.text.slice(0, limit);
   const { block, message } = row;
   if (block?.type === "text") return block.text.slice(0, limit);
-  if (block?.type === "thinking") return block.thinking.slice(0, limit);
+  if (block?.type === "thinking") return thinkingText(block).slice(0, limit);
   if (block?.type === "toolCall") {
     return `${block.name} ${JSON.stringify(block.arguments).slice(0, limit)}`.slice(0, limit);
   }
@@ -153,7 +177,7 @@ export function rowTokens(row: Row): number {
   if (row.edit) return Math.ceil(row.edit.text.length / 4);
   const { block } = row;
   if (block?.type === "toolCall") return Math.ceil((block.name.length + JSON.stringify(block.arguments).length) / 4);
-  if (block?.type === "thinking") return Math.ceil(block.thinking.length / 4);
+  if (block?.type === "thinking") return row.reasoningTokens ?? Math.ceil(thinkingText(block).length / 4);
   if (block?.type === "text") return Math.ceil(block.text.length / 4);
   return estimateTokens(row.message);
 }

@@ -1,7 +1,7 @@
 /** Resolve script instructions into sparse edits, keeping tool exchanges replayable. */
 
-import { rowHead, type Edit, type RecordData, type Row } from "./history.ts";
-import { DEFAULT_PREFIX_BYTES, utf8Prefix } from "./prefix.ts";
+import { rowHead, rowTokens, type Edit, type RecordData, type Row } from "./history.ts";
+import { DEFAULT_PREFIX_BYTES, DEFAULT_THINK_TOKENS, utf8Prefix } from "./prefix.ts";
 import { parseScript, type PlanRejection } from "./script.ts";
 
 const MARKER = "...[TRUNCATED]";
@@ -99,16 +99,18 @@ export function resolvePlan(
   }
   const edits = new Map<string, Edit>();
   let reverted = false;
-  for (const { op, from, to, range, text, bytes } of instructions) {
+  for (const { op, from, to, range, text, limit } of instructions) {
     for (let i = from; i <= to; i++) {
       const row = rows[i];
       if (op === "drop" || (text !== undefined && i !== from)) {
         edits.set(row.key, null);
+      } else if (text !== undefined) {
+        edits.set(row.key, range || row.role === "SUMMARY" || row.role === "THINK" ? { text, summary: true } : { text });
+      } else if (row.role === "THINK") {
+        if (rowTokens(row) > (limit ?? DEFAULT_THINK_TOKENS)) edits.set(row.key, null);
       } else {
-        const replacement = text ?? stub(row, bytes ?? DEFAULT_PREFIX_BYTES);
-        edits.set(row.key, (text !== undefined && range) || row.role === "SUMMARY"
-          ? { text: replacement, summary: true }
-          : { text: replacement });
+        const text = stub(row, limit ?? DEFAULT_PREFIX_BYTES);
+        edits.set(row.key, row.role === "SUMMARY" ? { text, summary: true } : { text });
       }
     }
   }
@@ -116,7 +118,7 @@ export function resolvePlan(
   if (firstThink !== -1) {
     for (let i = firstThink; i < rows.length; i++) {
       const row = rows[i];
-      // Preserve explicit range summaries, which replace the THINK row with a SUMMARY.
+      // Explicit summaries replace THINK rows, so they survive bulk removal.
       if (isMutableThink(row) && !edits.get(row.key)?.summary) edits.set(row.key, null);
     }
   }

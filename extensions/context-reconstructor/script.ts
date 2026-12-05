@@ -6,7 +6,7 @@ export interface Instruction {
   to: number;
   range: boolean;
   text?: string;
-  bytes?: number;
+  limit?: number;
 }
 
 interface Script {
@@ -91,9 +91,9 @@ export function parseScript(
       skipped ??= INVALID_EDITS;
       continue;
     }
-    const bytes = match[5] === undefined ? undefined : Number(match[5]);
-    if ((op !== "truncate" && (match[4] !== undefined || bytes !== undefined)) ||
-        (bytes !== undefined && !Number.isSafeInteger(bytes))) {
+    const limit = match[5] === undefined ? undefined : Number(match[5]);
+    if ((op !== "truncate" && (match[4] !== undefined || limit !== undefined)) ||
+        (limit !== undefined && !Number.isSafeInteger(limit))) {
       skipped ??= INVALID_EDITS;
       continue;
     }
@@ -106,7 +106,7 @@ export function parseScript(
         continue;
       }
     }
-    candidates.push({ op, from, to, range: match[3] !== undefined, text, bytes });
+    candidates.push({ op, from, to, range: match[3] !== undefined, text, limit });
   }
 
   // All instructions in an overlapping cluster fall back to keep.

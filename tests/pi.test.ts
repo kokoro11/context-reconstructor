@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync } from "node:fs";
 import { resolve, join } from "node:path";
 import { test } from "node:test";
 import type { TranscriptContext } from "@earendil-works/pi-ai";
-import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { fauxAssistantMessage, fauxProvider, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import {
   createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager, type SessionEntry, type Theme,
 } from "@earendil-works/pi-coding-agent";
@@ -246,6 +246,31 @@ test("manual reconstruction explains in chat why it kept the context unchanged o
     assert.match(chat.at(-1) ?? "", /Reconstruction failed: Scripted provider failure/);
     await session.prompt("continue");
     assert.equal(answerText(outgoing), LONG_ANSWER);
+  } finally {
+    session.dispose();
+  }
+});
+
+test("opaque THINK rows show only provider text, when available, in the planning request", async () => {
+  const { session, faux, errors } = await fixture(false);
+  const opaque = { redacted: true, thinkingSignature: "opaque-provider-payload" };
+  let hint = "";
+  try {
+    faux.setResponses([
+      fauxAssistantMessage([
+        { ...fauxThinking("[Reasoning redacted]"), ...opaque },
+        { ...fauxThinking(""), thinkingSignature: "signature-without-text" },
+        { ...fauxThinking("[Reasoning redacted]Supplied reasoning summary."), ...opaque },
+      ]),
+      (context) => { hint = userText(context); return plan("start #2\nkeep #2~4"); },
+    ]);
+    await session.prompt("initial request");
+    await session.prompt("/reconstruct");
+    assert.match(hint, /^#2 THINK \[0 tok\]$/m);
+    assert.match(hint, /^#3 THINK \[0 tok\]$/m);
+    assert.match(hint, /^#4 THINK \[\d+ tok\] "Supplied reasoning summary\."$/m);
+    assert.doesNotMatch(hint, /Reasoning redacted|opaque-provider-payload|signature-without-text/);
+    assert.deepEqual(errors, []);
   } finally {
     session.dispose();
   }
