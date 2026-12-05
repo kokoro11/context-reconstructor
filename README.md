@@ -12,7 +12,7 @@ pi -e .
 
 Run `/reconstruct` to edit the current context or `/reconstruct keep the test failures and open decisions` to give the model a focus. Use `pi install -l .` to enable the extension for the project.
 
-The command shows its progress and reports what changed or why the context stayed intact. Changes take effect on your next model request.
+Progress and results appear as `[reconstruct]` cards in the Pi conversation. Use Pi's expand key to read an added summary. Edits take effect on your next model request.
 
 Automatic reconstruction runs before a model request when the estimated context size exceeds the model's window minus Pi's `compaction.reserveTokens`. The estimate uses recent provider usage when available. Per-model reserve settings apply. Set `compaction.enabled` to `false` for manual use, or pass `--reconstruct-threshold 80000` to set an explicit automatic threshold in tokens.
 

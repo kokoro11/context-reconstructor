@@ -7,7 +7,7 @@ import { test } from "node:test";
 import type { TranscriptContext } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import {
-  createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager,
+  createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager, type SessionEntry, type Theme,
 } from "@earendil-works/pi-coding-agent";
 import contextReconstructor from "../extensions/context-reconstructor/index.ts";
 import { RECORD_TYPE } from "../extensions/context-reconstructor/history.ts";
@@ -40,16 +40,25 @@ async function fixture(automatic: boolean, previous?: SessionManager) {
     settingsManager: settings, noTools: "all",
   });
   const errors: unknown[] = [];
-  const notices: string[] = [];
+  const theme = { fg: (_color: string, text: string) => text, bg: (_color: string, text: string) => text } as Theme;
+  const renderEntry = (entry: SessionEntry, expanded = false) => {
+    if (entry.type !== "custom") return undefined;
+    return session.extensionRunner.getEntryRenderer(entry.customType)?.(entry, {
+      expanded, keyText: () => "ctrl+o", keyHint: (_key, description) => `ctrl+o ${description}`,
+    }, theme)?.render(100).join("\n").trim();
+  };
+  const chat: string[] = [];
+  session.subscribe((event) => {
+    if (event.type !== "entry_appended") return;
+    const text = renderEntry(event.entry);
+    if (text) chat.push(text);
+  });
   await session.bindExtensions({
-    mode: "print",
-    uiContext: {
-      ...session.extensionRunner.getUIContext(),
-      notify: (message) => { notices.push(message); },
-    },
+    mode: "tui",
+    uiContext: session.extensionRunner.getUIContext(),
     onError: (error) => { errors.push(error); },
   });
-  return { session, manager, faux, errors, notices };
+  return { session, manager, faux, errors, chat, renderEntry };
 }
 
 function userText(context: TranscriptContext): string {
@@ -72,7 +81,7 @@ function plan(script: string) {
 }
 
 test("auto threshold injects the hint and sends the edited history in the same request", async () => {
-  const { session, faux, manager, errors } = await fixture(true);
+  const { session, faux, manager, errors, chat } = await fixture(true);
   try {
     const requests: TranscriptContext[] = [];
     faux.setResponses([
@@ -94,6 +103,7 @@ test("auto threshold injects the hint and sends the edited history in the same r
     assert.match(userText(requests[2]), /new prompt\n\[Context summary\]\nimportant fact/);
     assert.equal(requests[2].messages.some((m) => m.role === "assistant" && m.stopReason === "toolUse"), false);
     assert.equal(manager.getBranch().some((entry) => entry.type === "compaction"), false);
+    assert.match(chat.at(-1) ?? "", /\[reconstruct\].*1 entry edited/);
     assert.deepEqual(errors, []);
   } finally {
     session.dispose();
@@ -119,8 +129,11 @@ test("manual edits survive restart, reindex summaries, and stay on the branch th
   }
 
   const reloaded = SessionManager.open(first.manager.getSessionFile()!, join(first.manager.getCwd(), "sessions"));
-  const { session, faux, manager, errors } = await fixture(false, reloaded);
+  const { session, faux, manager, errors, renderEntry } = await fixture(false, reloaded);
   try {
+    const savedCard = manager.getBranch().find((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE)!;
+    assert.doesNotMatch(renderEntry(savedCard) ?? "", /first summary/);
+    assert.match(renderEntry(savedCard, true) ?? "", /first summary/);
     const requests: TranscriptContext[] = [];
     faux.setResponses([
       (context) => { requests.push(context); return plan("start #3\ndrop #3"); },
@@ -143,42 +156,51 @@ test("manual edits survive restart, reindex summaries, and stay on the branch th
   }
 });
 
-test("manual reconstruction applies an Edit-Script returned as text", async () => {
-  const { session, faux, notices } = await fixture(false);
+test("manual reconstruction shows progress and a result in chat for an Edit-Script returned as text", async () => {
+  const { session, faux, chat } = await fixture(false);
   try {
     let outgoing!: TranscriptContext;
+    let chatDuringPlanning: string | undefined;
     faux.setResponses([
       fauxAssistantMessage(LONG_ANSWER),
-      fauxAssistantMessage('```text\nstart #2\ntruncate #2 "short evidence"\n```'),
+      () => {
+        chatDuringPlanning = chat.at(-1);
+        return fauxAssistantMessage('```text\nstart #2\ntruncate #2 "short evidence"\n```');
+      },
       (context) => { outgoing = context; return fauxAssistantMessage("continued"); },
     ]);
     await session.prompt("initial request");
     await session.prompt("/reconstruct");
-    assert.match(notices.at(-1) ?? "", /^Context reconstructed\b/);
+    assert.match(chatDuringPlanning ?? "", /\[reconstruct\].*Planning context reconstruction/);
+    assert.match(chat.at(-1) ?? "", /\[reconstruct\].*1 entry edited/);
     await session.prompt("continue");
     assert.equal(answerText(outgoing), "short evidence");
+    assert.equal(userText(outgoing), "initial request\ncontinue");
   } finally {
     session.dispose();
   }
 });
 
-test("manual reconstruction explains why it kept the context unchanged", async () => {
-  const { session, faux, notices } = await fixture(false);
+test("manual reconstruction explains in chat why it kept the context unchanged or failed", async () => {
+  const { session, faux, chat } = await fixture(false);
   try {
     let outgoing!: TranscriptContext;
     faux.setResponses([
       fauxAssistantMessage(LONG_ANSWER),
       fauxAssistantMessage("The opening evidence looks useful."),
       plan("start #2\nkeep #2"),
+      fauxAssistantMessage("", { stopReason: "error", errorMessage: "Scripted provider failure." }),
       (context) => { outgoing = context; return fauxAssistantMessage("continued"); },
     ]);
     await session.prompt("/reconstruct");
-    assert.match(notices.at(-1) ?? "", /no conversation entries to edit/i);
+    assert.match(chat.at(-1) ?? "", /no conversation entries to edit/i);
     await session.prompt("initial request");
     await session.prompt("/reconstruct");
-    assert.match(notices.at(-1) ?? "", /did not return an Edit-Script/);
+    assert.match(chat.at(-1) ?? "", /did not return an Edit-Script/);
     await session.prompt("/reconstruct");
-    assert.match(notices.at(-1) ?? "", /no applicable edits/i);
+    assert.match(chat.at(-1) ?? "", /no applicable edits/i);
+    await session.prompt("/reconstruct");
+    assert.match(chat.at(-1) ?? "", /Reconstruction failed: Scripted provider failure/);
     await session.prompt("continue");
     assert.equal(answerText(outgoing), LONG_ANSWER);
   } finally {
