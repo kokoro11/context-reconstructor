@@ -45,7 +45,7 @@ async function fixture(automatic: boolean, previous?: SessionManager) {
     if (entry.type !== "custom") return undefined;
     return session.extensionRunner.getEntryRenderer(entry.customType)?.(entry, {
       expanded, keyText: () => "ctrl+o", keyHint: (_key, description) => `ctrl+o ${description}`,
-    }, theme)?.render(width).map((line) => line.trim()).join("\n").trim();
+    }, theme)?.render(width).map((line) => line.slice(1).trimEnd()).join("\n").trim();
   };
   const chat: string[] = [];
   session.subscribe((event) => {
@@ -88,7 +88,7 @@ function assertRequestCard(card: string | undefined, context: TranscriptContext)
   assert.equal(user.role, "user");
   assert.equal(typeof system.content, "string");
   assert.equal(typeof user.content, "string");
-  const tools = JSON.stringify(system.toolsAdded, null, 2).split("\n").map((line) => line.trim()).join("\n");
+  const tools = JSON.stringify(system.toolsAdded, null, 2);
   assert.equal(card.slice(card.indexOf("\n") + 1).trimStart(),
     `[SYSTEM]\n${system.content}\n\n[TOOLS]\n${tools}\n\n[USER]\n${user.content}`);
 }
