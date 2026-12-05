@@ -60,6 +60,8 @@ summary>
 The next step is to test the resumed session.
 ```
 
+On providers that support freeform tools, the model sends the script as raw text. Pi uses one text field on other providers.
+
 - `start` preserves every earlier entry exactly, giving the provider a stable prefix for prompt caching.
 - `keep` retains the original entry, and `drop` removes the selected entries.
 - `drop_all_think n` removes unprotected `THINK` blocks above `n` tokens from the `start` index onward. Use a nonnegative integer. Only the last valid line takes effect. `keep` and quoted summary replacements take precedence.

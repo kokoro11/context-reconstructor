@@ -2,11 +2,10 @@
 
 import { uuidv7 } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { Type } from "typebox";
-import { RECONSTRUCT_TOOL } from "./guidance.ts";
 import type { RecordData, Row } from "./history.ts";
 import { resolvePlan } from "./plan.ts";
 import { compressionHint, MAX_PLAN_ATTEMPTS } from "./planner.ts";
+import { freeformInput, RECONSTRUCT_TOOL } from "./tool-input.ts";
 
 const MAX_INDEX_CHARS = 12_000;
 
@@ -35,15 +34,13 @@ export function registerToolMode(pi: ExtensionAPI, save: (record: RecordData, sc
   pi.registerTool({
     name: RECONSTRUCT_TOOL,
     label: "Reconstruct context",
-    description: "Read the current history index with {}. Apply an Edit-Script with its index and script.",
-    parameters: Type.Object({
-      index: Type.Optional(Type.String({ description: "Index identifier returned by the tool." })),
-      script: Type.Optional(Type.String({ description: "Edit-Script targeting that history index." })),
-    }),
+    description: "Send index to read the current history index, or its returned index line followed by an Edit-Script.",
+    ...freeformInput,
     executionMode: "sequential",
-    async execute(_id, { index, script }, signal, _onUpdate, ctx) {
+    async execute(_id, { input }, signal, _onUpdate, ctx) {
       signal?.throwIfAborted();
-      if (index === undefined && script === undefined) {
+      const text = input.trimStart();
+      if (text.trimEnd() === "index") {
         const rows = visibleRows;
         if (!rows || ctx.model !== model) throw new Error("The current history index is unavailable.");
         if (!rows.some((row) => !row.protected)) return result("There are no conversation entries to edit yet.");
@@ -51,13 +48,15 @@ export function registerToolMode(pi: ExtensionAPI, save: (record: RecordData, sc
         if (hint === undefined) throw new Error("The history index is too large for this model.");
         const id = uuidv7();
         snapshot = { index: id, rows, attempts: 0 };
-        return result(`Index: ${id}\n\n${hint}`);
+        return result(`index ${id}\n\n${hint}`);
       }
-      if (!script?.trim() || !index) throw new Error("Provide both index and script, or call with {} to fetch the index.");
-      if (!snapshot || snapshot.index !== index || ctx.model !== model) {
-        throw new Error("This history index has expired. Call reconstruct with {} for a fresh index.");
+      const header = /^index[ \t]+(\S+)[ \t]*\r?\n/.exec(text);
+      if (!header) throw new Error("Send index to get the history index, or start with its returned index line followed by an Edit-Script.");
+      if (!snapshot || snapshot.index !== header[1] || ctx.model !== model) {
+        throw new Error("This history index has expired. Send index for a fresh one.");
       }
 
+      const script = text.slice(header[0].length);
       const resolved = resolvePlan(script, snapshot.rows);
       if ("reason" in resolved) {
         if (!resolved.retry) {

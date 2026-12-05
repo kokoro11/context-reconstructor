@@ -8,12 +8,13 @@ import {
   type ExtensionAPI,
   type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import { editGuide, RECONSTRUCT_TOOL } from "./guidance.ts";
+import { editGuide } from "./guidance.ts";
 import { indexHistory, readRecord, RECORD_TYPE, renderHistory, type RecordData, type Row } from "./history.ts";
 import { resolvePlan } from "./plan.ts";
 import { MAX_PLAN_ATTEMPTS, requestCorrection, requestScript } from "./planner.ts";
 import type { PlanRejection } from "./script.ts";
 import { DEFAULT_SETTINGS, readSettings, threshold } from "./settings.ts";
+import { RECONSTRUCT_TOOL } from "./tool-input.ts";
 import { registerToolMode } from "./tool-mode.ts";
 import { NOTICE_TYPE, registerTranscript, replyDetail, requestDetail, type CardDetail } from "./transcript.ts";
 

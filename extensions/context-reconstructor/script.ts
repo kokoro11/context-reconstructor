@@ -29,10 +29,9 @@ export const REJECT_MARKER = "<<<fail_current_reconstruct>>>";
 
 const INVALID_EDITS = "Skipped invalid, conflicting, or protected edits.";
 const START = /^start[ \t]+#(\d+)$/;
-const EDIT = /^(keep|truncate|drop)[ \t]+#(\d+)(?:~(\d+))?(?:[ \t]+(?:("(?:[^"\\]|\\.)*")|(\d+)))?$/;
+const EDIT = /^(keep|truncate|drop)[ \t]+#(\d+)(?:~#?(\d+))?(?:[ \t]+(?:("(?:[^"\\]|\\.)*")|(\d+)))?$/;
 const DROP_ALL_THINK = /^drop_all_think[ \t]+(\d+)$/;
 const SCRIPT_OPENING = /^(?:(?:start|keep|truncate|drop)[ \t]+#\d+|summary>$)/;
-const EXTRA_RANGE_HASH = /^(?:keep|truncate|drop)[ \t]+#\d+~#\d+/;
 
 export function extractTextScript(text: string): string | undefined {
   const payload = text.trimStart();
@@ -87,7 +86,7 @@ export function parseScript(
     if (/^start\b/.test(line)) return { reason: "The edit plan must have exactly one start line.", retry: "format" };
     const match = EDIT.exec(line);
     if (!match) {
-      skipped ??= EXTRA_RANGE_HASH.test(line) ? "Write ranges as #A~B, with no # before the second number." : INVALID_EDITS;
+      skipped ??= INVALID_EDITS;
       continue;
     }
     const op = match[1];

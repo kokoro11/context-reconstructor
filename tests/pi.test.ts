@@ -10,7 +10,7 @@ import { RECORD_TYPE } from "../extensions/context-reconstructor/history.ts";
 import { answerText, fixture, LONG_ANSWER, userText } from "./fixture.ts";
 
 function plan(script: string) {
-  return fauxAssistantMessage(fauxToolCall("reconstruct", { script }));
+  return fauxAssistantMessage(fauxToolCall("reconstruct", { input: script }));
 }
 
 function assertRequestCard(card: string | undefined, context: TranscriptContext) {
@@ -154,7 +154,7 @@ test("manual progress shows the complete model request and the result directly s
 
 test("shows invalid tool arguments in chat and can apply a plan on the third attempt", async () => {
   const { session, manager, faux, chat, renderEntry } = await fixture(false);
-  const malformed = { ...fauxToolCall("reconstruct", {}), argumentsError: 'Invalid JSON: {"script":' };
+  const malformed = { ...fauxToolCall("reconstruct", {}), argumentsError: 'Invalid JSON: {"input":' };
   try {
     let outgoing!: TranscriptContext;
     faux.setResponses([
@@ -162,7 +162,7 @@ test("shows invalid tool arguments in chat and can apply a plan on the third att
       fauxAssistantMessage([fauxText("Here is the draft."), malformed]),
       (context) => {
         assert.match(userText(context), /invalid reconstruct tool call/);
-        return fauxAssistantMessage(fauxToolCall("reconstruct", { script: "start #2\ndrop #2" }), { stopReason: "length" });
+        return fauxAssistantMessage(fauxToolCall("reconstruct", { input: "start #2\ndrop #2" }), { stopReason: "length" });
       },
       (context) => {
         assert.match(userText(context), /output limit/);
@@ -251,7 +251,7 @@ test("opaque THINK rows show only provider text, when available, in the planning
 test("requests one format correction before applying a plan without a start line", async () => {
   const { session, manager, faux, chat, renderEntry } = await fixture(false);
   const broken = "keep #0\ndrop #1~#2\nsummary>\nThe earlier exchange is complete.";
-  const corrected = "start #1\ndrop #1~2\nsummary>\nThe earlier exchange is complete.";
+  const corrected = "start #1\ndrop #1~#2\nsummary>\nThe earlier exchange is complete.";
   try {
     const requests: TranscriptContext[] = [];
     faux.setResponses([

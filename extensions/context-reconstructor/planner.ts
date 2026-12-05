@@ -2,16 +2,16 @@
 
 import { normalizeContext, uuidv7, type AssistantMessage, type TranscriptContext } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { Type } from "typebox";
-import { CORRECTION_GUIDE, editGuide, MAX_PREVIEW_BYTES, RECONSTRUCT_TOOL } from "./guidance.ts";
+import { CORRECTION_GUIDE, editGuide, MAX_PREVIEW_BYTES } from "./guidance.ts";
 import { rowHead, rowTokens, type Row } from "./history.ts";
 import { utf8Prefix } from "./prefix.ts";
 import { extractTextScript, REJECT_MARKER, type PlanRejection } from "./script.ts";
+import { freeformInput, RECONSTRUCT_TOOL } from "./tool-input.ts";
 
 const TOOL = {
   name: RECONSTRUCT_TOOL,
-  description: "Submit the Edit-Script for this exact index.",
-  parameters: Type.Object({ script: Type.String() }),
+  description: "Submit the raw Edit-Script for this exact index.",
+  ...freeformInput,
 };
 
 export const MAX_PLAN_ATTEMPTS = 3;
@@ -128,7 +128,7 @@ function readReply(response: AssistantMessage): PlanResponse {
   const calls = response.content.filter((block) => block.type === "toolCall");
   if (calls.length) {
     const call = calls[0];
-    const script = call.arguments.script;
+    const script = call.arguments.input;
     if (calls.length === 1 && call.name === TOOL.name && !call.argumentsError && typeof script === "string" && script.trim()) {
       return { response, script };
     }

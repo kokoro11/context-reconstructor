@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { contentText, getCurrentSystemMessage, getSystemMessageText, type TranscriptContext } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { RECORD_TYPE } from "../extensions/context-reconstructor/history.ts";
 import { answerText, fixture, LONG_ANSWER, userText } from "./fixture.ts";
 
@@ -22,7 +23,7 @@ for (const trigger of [
           assert.ok(userText(context).startsWith(
             "This is not a user message! You should reconstruct now.\nCompaction Hint:\n",
           ));
-          return fauxAssistantMessage(fauxToolCall("reconstruct", { script: 'start #2\ntruncate #2 "evidence"' }));
+          return fauxAssistantMessage(fauxToolCall("reconstruct", { input: 'start #2\ntruncate #2 "evidence"' }));
         },
         (context) => { outgoing = context; return fauxAssistantMessage("continued"); },
       ]);
@@ -36,7 +37,7 @@ for (const trigger of [
   });
 }
 
-test("never disables automatic reconstruction and summaryGuide replaces the isolated planner's guide", async () => {
+test("never disables automatic runs while manual planning uses the custom guide and freeform tool", async () => {
   const summaryGuide = "Write only the decisions and the next command.";
   const { session, faux, errors } = await fixture(true, undefined, {
     "context-reconstructor": { trigger: { type: "never" }, summaryGuide },
@@ -49,7 +50,7 @@ test("never disables automatic reconstruction and summaryGuide replaces the isol
       (context) => { outgoing = context; return fauxAssistantMessage("continued"); },
       (context) => {
         planner = context;
-        return fauxAssistantMessage(fauxToolCall("reconstruct", { script: "start #2\nkeep #2" }));
+        return fauxAssistantMessage(fauxToolCall("reconstruct", { input: "start #2\nkeep #2" }));
       },
     ]);
     await session.prompt("first request");
@@ -59,6 +60,17 @@ test("never disables automatic reconstruction and summaryGuide replaces the isol
     const system = getSystemMessageText(getCurrentSystemMessage(planner.messages)!);
     assert.ok(system.includes(summaryGuide));
     assert.doesNotMatch(system, /For longer summaries/);
+    const provider = openaiProvider();
+    const [model] = provider.getModels();
+    let payload: { tools?: { type: string; name: string }[] } | undefined;
+    await provider.stream({ ...model, compat: { ...model.compat, supportsOpenAIGrammarTools: true } }, planner, {
+      apiKey: "test-key",
+      onPayload(request) {
+        payload = request as typeof payload;
+        throw new Error("Stop before sending the test request");
+      },
+    }).result();
+    assert.equal(payload?.tools?.find((tool) => tool.name === "reconstruct")?.type, "custom");
     assert.deepEqual(errors, []);
   } finally {
     session.dispose();
@@ -72,12 +84,12 @@ test("tool mode keeps the system and tools stable across a threshold and a model
   });
   const requests: TranscriptContext[] = [];
   try {
-    let index = "";
+    let header = "";
     faux.setResponses([
       (context) => { requests.push(context); return fauxAssistantMessage(LONG_ANSWER); },
       (context) => {
         requests.push(context);
-        return fauxAssistantMessage(fauxToolCall("reconstruct", {}, { id: "inspect" }));
+        return fauxAssistantMessage(fauxToolCall("reconstruct", { input: "index" }, { id: "inspect" }));
       },
       (context) => {
         requests.push(context);
@@ -86,15 +98,15 @@ test("tool mode keeps the system and tools stable across a threshold and a model
         const hint = contentText(result.content);
         assert.match(hint, /#2 ASSISTANT \[\d+ tok\] "large evidence/);
         assert.match(hint, /#3 USER \[protected\]/);
-        index = /^Index: (\S+)/m.exec(hint)?.[1] ?? "";
-        assert.ok(index);
+        header = hint.split("\n", 1)[0];
+        assert.match(header, /^index \S+$/);
         return fauxAssistantMessage(fauxToolCall("reconstruct", {
-          index, script: 'start #2\ntruncate #2 "short evidence"\nsummary>\nremaining work',
+          input: `${header}\nstart #2\ntruncate #2 "short evidence"\nsummary>\nremaining work`,
         }, { id: "apply" }));
       },
       (context) => {
         requests.push(context);
-        return fauxAssistantMessage(fauxToolCall("reconstruct", { index, script: "start #2\ndrop #2" }, { id: "reuse" }));
+        return fauxAssistantMessage(fauxToolCall("reconstruct", { input: `${header}\nstart #2\ndrop #2` }, { id: "reuse" }));
       },
       (context) => { requests.push(context); return fauxAssistantMessage("continued"); },
     ]);
@@ -105,6 +117,7 @@ test("tool mode keeps the system and tools stable across a threshold and a model
     assert.ok(getSystemMessageText(system).includes(summaryGuide));
     assert.doesNotMatch(getSystemMessageText(system), /For longer summaries/);
     assert.deepEqual(system.toolsAdded?.map((tool) => tool.name), ["reconstruct"]);
+    assert.equal(system.toolsAdded?.[0].constrainedSampling && system.toolsAdded[0].constrainedSampling.type, "grammar");
     for (const request of requests.slice(1)) {
       assert.deepEqual(getCurrentSystemMessage(request.messages), system);
     }

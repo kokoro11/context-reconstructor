@@ -3,13 +3,12 @@
 import { REJECT_MARKER } from "./script.ts";
 
 export const MAX_PREVIEW_BYTES = 128;
-export const RECONSTRUCT_TOOL = "reconstruct";
-const SUBMIT = `Submit one \`reconstruct\` tool call with the Edit-Script in its \`script\` field. If tools are unavailable, reply with the script alone.`;
-const RANGE_FORMAT = `Ranges are inclusive. Write \`#N~M\` with a single \`#\`. Use disjoint ranges and list indexed edits in ascending order where possible.`;
+const SUBMIT = `Send the Edit-Script as the raw text input of one \`reconstruct\` tool call. If the tool takes JSON arguments, put that text in \`input\`. If tools are unavailable, reply with the script alone.`;
+const RANGE_FORMAT = `Ranges are inclusive. Write \`#N~M\`. Use disjoint ranges and list indexed edits in ascending order where possible.`;
 const START_FORMAT = `\`start #N\` must be the first line and appear once. Entries #0 through #(N-1) stay byte-for-byte unchanged.`;
 const KEEP_DEFAULT = `Unlisted entries default to \`keep\`. Use \`drop\` to remove specific entries. Adding \`summary>\` alone leaves the original entries in place. Only \`drop_all_think\` can remove unlisted entries.`;
 const REJECT_FORMAT = `\`${REJECT_MARKER}\`: Include it anywhere in the script to reject the entire draft and ask for a fresh one.`;
-const TOOL_WORKFLOW = `Call \`reconstruct\` when the context is getting large and older entries can be dropped or shortened. Call it with {} to get the current history index. Then call it with the returned \`index\` and your Edit-Script in \`script\`. If the index expires, get a new one. Continue the user's task after reconstruction.`;
+const TOOL_WORKFLOW = `Call \`reconstruct\` when the context is getting large and older entries can be dropped or shortened. Send \`index\` to get the current history index. Then send the returned \`index <id>\` line followed by your Edit-Script. If the tool takes JSON arguments, put that text in \`input\`. If the index expires, get a new one. Continue the user's task after reconstruction.`;
 
 const OPERATIONS = `${RANGE_FORMAT} Entries marked \`[protected]\` stay unchanged. Index labels are temporary, so refer to entries by their content in summaries and replacements.
 
