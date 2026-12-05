@@ -1,7 +1,7 @@
 /** Render reconstruction activity in Pi's chat using model-invisible session entries. */
 
 import { stripVTControlCharacters } from "node:util";
-import { contentText, getSystemMessageText, type TranscriptContext } from "@earendil-works/pi-ai";
+import { contentText, getSystemMessageText, type AssistantMessage, type TranscriptContext } from "@earendil-works/pi-ai";
 import type { EntryRenderOptions, ExtensionAPI, Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
 import { Box, Spacer, Text } from "@earendil-works/pi-tui";
 import { readRecord, RECORD_TYPE } from "./history.ts";
@@ -56,6 +56,18 @@ export function requestDetail({ messages }: TranscriptContext): CardDetail {
     }
   }
   return { kind: "request", text: sections.join("\n\n") };
+}
+
+export function replyDetail(response: AssistantMessage): CardDetail | undefined {
+  const sections: string[] = [];
+  for (const block of response.content) {
+    if (block.type === "text" && block.text.trim()) {
+      sections.push(block.text);
+    } else if (block.type === "toolCall") {
+      sections.push(`[TOOLCALL ${block.name}]\n${block.argumentsError ?? JSON.stringify(block.arguments, null, 2)}`);
+    }
+  }
+  return sections.length ? { kind: "reply", text: sections.join("\n\n") } : undefined;
 }
 
 export function registerTranscript(pi: ExtensionAPI) {

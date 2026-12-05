@@ -231,7 +231,7 @@ test("malformed, conflicting, protected, and out-of-range directives keep their 
   const badRange = resolvePlan("start #5\ndrop #5~#6", rows);
   assert.ok("reason" in badRange);
   assert.match(badRange.reason, /#A~B/);
-  assert.equal(badRange.retry, undefined);
+  assert.equal(badRange.retry, "rewrite");
   for (const op of ["truncate #5 -1", "truncate #5 1.5", "truncate #5 9007199254740992", "drop #5 10"]) {
     assert.ok("reason" in resolvePlan(`start #5\n${op}`, rows), op);
   }

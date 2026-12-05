@@ -157,7 +157,7 @@ export function resolvePlan(
     }
   }
   if (edits.size || summary) return { record: { version: 1, edits: [...edits], summary } };
-  if (reverted) return { reason: "Skipped changes that would break a tool exchange." };
-  if (skipped) return { reason: skipped };
+  if (reverted) return { reason: "Skipped changes that would break a tool exchange.", retry: "rewrite" };
+  if (skipped) return { reason: skipped, retry: "rewrite" };
   return { reason: "The model chose to keep all entries." };
 }

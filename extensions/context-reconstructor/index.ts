@@ -12,7 +12,10 @@ import {
 import { indexHistory, readRecord, RECORD_TYPE, renderHistory, type Row } from "./history.ts";
 import { resolvePlan } from "./plan.ts";
 import { requestCorrection, requestScript } from "./planner.ts";
-import { NOTICE_TYPE, registerTranscript, requestDetail, type CardDetail } from "./transcript.ts";
+import type { PlanRejection } from "./script.ts";
+import { NOTICE_TYPE, registerTranscript, replyDetail, requestDetail, type CardDetail } from "./transcript.ts";
+
+const MAX_PLAN_ATTEMPTS = 3;
 
 type Reconstruction =
   | { status: "applied" }
@@ -101,49 +104,49 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     active = controller;
     const signal = ctx.signal ? AbortSignal.any([ctx.signal, controller.signal]) : controller.signal;
     try {
-      let corrected = false;
-      let rewritten = false;
-      let plan = await requestScript(ctx, model, rows, signal, instructions, {
-        onRequest: showRequest("Asking the model for an edit plan…"),
-      });
-      for (;;) {
+      let retry: { reason: string; draft?: string } | undefined;
+      for (let attempt = 1; ; attempt++) {
+        const progress = (label: string) => showRequest(`${label} (attempt ${attempt}/${MAX_PLAN_ATTEMPTS})…`);
+        const correction = retry?.draft === undefined ? undefined
+          : requestCorrection(ctx, model, signal, retry.reason, retry.draft, progress("Asking for a corrected plan"));
+        const plan = await (correction ?? requestScript(ctx, model, rows, signal, instructions, {
+          retryReason: retry?.reason,
+          onRequest: progress(retry ? "Asking for a new plan" : "Asking the model for an edit plan"),
+        }));
         signal.throwIfAborted();
         if (historyTip(ctx.sessionManager) !== tip || ctx.model !== model) {
           return { status: "cancelled", reason: "The conversation or model changed during planning. Run /reconstruct again." };
         }
         const { response } = plan;
-        pi.appendUsage({ kind: RECORD_TYPE, model: response.model, provider: response.provider, usage: response.usage });
-        if ("reason" in plan) {
-          return { status: "unchanged", reason: plan.reason, detail: plan.reply ? { kind: "reply", text: plan.reply } : undefined };
+        if (response) {
+          pi.appendUsage({ kind: RECORD_TYPE, model: response.model, provider: response.provider, usage: response.usage });
         }
-        const resolved = resolvePlan(plan.script, rows);
-        if ("reason" in resolved) {
-          const detail: CardDetail = { kind: "script", text: plan.script };
-          const { reason, retry } = resolved;
-          if (retry === "format" && !corrected) {
-            corrected = true;
-            plan = await requestCorrection(ctx, model, signal, reason, plan.script, showRequest("Asking for a corrected plan…"));
-            continue;
+        const script = "script" in plan ? plan.script : undefined;
+        const resolved = "script" in plan ? resolvePlan(plan.script, rows) : plan;
+        let rejection: PlanRejection;
+        if ("record" in resolved) {
+          const { record } = resolved;
+          if (limit === undefined || contextTokens(renderHistory(rows, new Map(record.edits), record.summary)) < limit) {
+            pi.appendEntry(RECORD_TYPE, { ...record, script });
+            editTime = Date.now();
+            return { status: "applied" };
           }
-          if (retry === "rewrite") {
-            if (rewritten) return { status: "failed", reason, detail };
-            rewritten = true;
-            notice(reason, "warning", detail);
-            plan = await requestScript(ctx, model, rows, signal, instructions, {
-              retryReason: reason,
-              onRequest: showRequest("Asking for a new plan…"),
-            });
-            continue;
-          }
-          return { status: "unchanged", reason, detail };
+          rejection = { reason: "The edit plan would not reduce the context size.", retry: "rewrite" };
+        } else {
+          rejection = resolved;
         }
-        const { record } = resolved;
-        if (limit !== undefined && contextTokens(renderHistory(rows, new Map(record.edits), record.summary)) >= limit) {
-          return { status: "unchanged", reason: "The edit plan would not reduce the context size." };
-        }
-        pi.appendEntry(RECORD_TYPE, { ...record, script: plan.script });
-        editTime = Date.now();
-        return { status: "applied" };
+        const detail: CardDetail | undefined = script === undefined
+          ? response && replyDetail(response)
+          : { kind: "script", text: script };
+        const { reason } = rejection;
+        if (!rejection.retry) return { status: "unchanged", reason, detail };
+        if (attempt === MAX_PLAN_ATTEMPTS) return { status: "failed", reason, detail };
+        notice(`Attempt ${attempt}/${MAX_PLAN_ATTEMPTS}: ${reason}`, "warning", detail);
+        retry = {
+          // Provider errors can contain request diagnostics. Show them locally only.
+          reason: !response || response.stopReason === "error" ? "The model request failed." : reason,
+          draft: rejection.retry === "format" ? script : undefined,
+        };
       }
     } catch (error) {
       if (signal.aborted) return { status: "cancelled", reason: "Reconstruction was cancelled." };

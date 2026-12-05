@@ -12,7 +12,7 @@ pi -e .
 
 Run `/reconstruct` to edit the current context or `/reconstruct keep the test failures and open decisions` to give the model a focus. Use `pi install -l .` to enable the extension for the project.
 
-Progress and results appear as `[reconstruct]` cards in the Pi conversation. Use Pi's expand key (`Ctrl+O` by default) to see each request's system instructions, user message, and tool schema, or to read the edit plan on the result card. Edits take effect on your next model request.
+Progress and results appear as `[reconstruct]` cards in the Pi conversation. Use Pi's expand key (`Ctrl+O` by default) to see a planning request, an edit plan, or a rejected reply with its tool arguments. Failed attempts are retried up to three attempts total. If all three fail, the context stays unchanged. Edits take effect on your next model request.
 
 Automatic reconstruction runs before a model request when the estimated context size exceeds the model's window minus Pi's `compaction.reserveTokens`. The estimate uses recent provider usage when available. Per-model reserve settings apply. Set `compaction.enabled` to `false` for manual use, or pass `--reconstruct-threshold 80000` to set an explicit automatic threshold in tokens.
 
@@ -38,6 +38,6 @@ The next step is to test the resumed session.
 - `truncate` requires a nonnegative integer or quoted text. A number sets the UTF-8 byte limit for each entry, excluding the truncation marker. Quoted text replaces one entry or turns a whole range into one summary.
 - `THINK` entries stay whole. Numeric `truncate` drops a `THINK` entry when its indexed token count exceeds the specified limit, including within a range. Quoted `truncate` replaces even a single `THINK` entry with a `SUMMARY`. An opaque `THINK` entry shows a preview only if the provider supplies readable text.
 - `summary>` appends a multiline summary. Previous summaries appear in the next index and can be edited again.
-- `<<<fail_current_reconstruct>>>` anywhere in the script, including in a replacement or summary, rejects the entire draft. The model gets one fresh attempt with the history index. If it rejects the new draft, the context stays as it was.
+- `<<<fail_current_reconstruct>>>` anywhere in the script, including in a replacement or summary, rejects the entire draft and asks for a fresh plan with the history index.
 
-If the model omits a valid `start` line, the extension asks for a corrected plan once. Protected entries and entries outside valid edits stay intact. Tool edits that would leave an invalid call/result exchange also stay intact. Automatic reconstruction protects the latest user message and applies only edits that reduce the estimated context size.
+Unlisted entries stay intact unless `drop_all_think` applies. Protected entries stay intact, and edits that would break a tool exchange are skipped. Automatic reconstruction protects the latest user message and applies only edits that reduce the estimated context size.

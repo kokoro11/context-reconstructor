@@ -55,7 +55,7 @@ export function parseScript(
   if (!startMatch) return { reason: "The first line must be start #N.", retry: "format" };
   const start = Number(startMatch[1]);
   if (!Number.isSafeInteger(start) || start > rows.length) {
-    return { reason: `The start line must use an index from #0 to #${rows.length}.` };
+    return { reason: `The start line must use an index from #0 to #${rows.length}.`, retry: "rewrite" };
   }
 
   const protectedCount = new Uint32Array(rows.length + 1);
@@ -84,7 +84,7 @@ export function parseScript(
       continue;
     }
     // An ambiguous prefix invalidates the script, including its summary.
-    if (/^start\b/.test(line)) return { reason: "The edit plan must have exactly one start line." };
+    if (/^start\b/.test(line)) return { reason: "The edit plan must have exactly one start line.", retry: "format" };
     const match = EDIT.exec(line);
     if (!match) {
       skipped ??= EXTRA_RANGE_HASH.test(line) ? "Write ranges as #A~B, with no # before the second number." : INVALID_EDITS;

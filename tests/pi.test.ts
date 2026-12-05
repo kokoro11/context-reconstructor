@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync } from "node:fs";
 import { resolve, join } from "node:path";
 import { test } from "node:test";
 import type { TranscriptContext } from "@earendil-works/pi-ai";
-import { fauxAssistantMessage, fauxProvider, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { fauxAssistantMessage, fauxProvider, fauxText, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import {
   createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager, type SessionEntry, type Theme,
 } from "@earendil-works/pi-coding-agent";
@@ -217,15 +217,51 @@ test("manual progress shows the complete model request and the result directly s
   }
 });
 
+test("shows invalid tool arguments in chat and can apply a plan on the third attempt", async () => {
+  const { session, manager, faux, chat, renderEntry } = await fixture(false);
+  const malformed = { ...fauxToolCall("reconstruct", {}), argumentsError: 'Invalid JSON: {"script":' };
+  try {
+    let outgoing!: TranscriptContext;
+    faux.setResponses([
+      fauxAssistantMessage(LONG_ANSWER),
+      fauxAssistantMessage([fauxText("Here is the draft."), malformed]),
+      (context) => {
+        assert.match(userText(context), /invalid reconstruct tool call/);
+        return fauxAssistantMessage(fauxToolCall("reconstruct", { script: "start #2\ndrop #2" }), { stopReason: "length" });
+      },
+      (context) => {
+        assert.match(userText(context), /output limit/);
+        assert.equal(manager.getBranch().some((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE), false);
+        return plan('start #2\ntruncate #2 "usable evidence"');
+      },
+      (context) => { outgoing = context; return fauxAssistantMessage("continued"); },
+    ]);
+    await session.prompt("initial request");
+    await session.prompt("/reconstruct");
+    const rejected = manager.getBranch().find((entry) => renderEntry(entry)?.includes("invalid reconstruct tool call"));
+    assert.ok(rejected);
+    assert.match(renderEntry(rejected) ?? "", /ctrl\+o.*reply/);
+    const expanded = renderEntry(rejected, true) ?? "";
+    assert.match(expanded, /Here is the draft\./);
+    assert.match(expanded, /reconstruct/);
+    assert.ok(expanded.includes(malformed.argumentsError));
+    assert.match(chat.at(-1) ?? "", /1 entry edited/);
+    await session.prompt("continue");
+    assert.equal(answerText(outgoing), "usable evidence");
+  } finally {
+    session.dispose();
+  }
+});
+
 test("manual reconstruction explains in chat why it kept the context unchanged or failed", async () => {
   const { session, manager, faux, chat, renderEntry } = await fixture(false);
   try {
     let outgoing!: TranscriptContext;
     faux.setResponses([
       fauxAssistantMessage(LONG_ANSWER),
-      fauxAssistantMessage("The opening evidence looks useful."),
       plan("start #2\nkeep #2"),
       plan("start #0\ndrop #0"),
+      fauxAssistantMessage("The opening evidence looks useful."),
       fauxAssistantMessage("", { stopReason: "error", errorMessage: "Scripted provider failure." }),
       (context) => { outgoing = context; return fauxAssistantMessage("continued"); },
     ]);
@@ -233,17 +269,18 @@ test("manual reconstruction explains in chat why it kept the context unchanged o
     assert.match(chat.at(-1) ?? "", /no conversation entries to edit/i);
     await session.prompt("initial request");
     await session.prompt("/reconstruct");
-    assert.match(chat.at(-1) ?? "", /did not return an edit plan/i);
-    assert.match(renderEntry(manager.getLeafEntry()!, true) ?? "", /The opening evidence looks useful/);
-    await session.prompt("/reconstruct");
     assert.match(chat.at(-1) ?? "", /model chose to keep/i);
     assert.match(chat.at(-1) ?? "", /ctrl\+o.*edit plan/i);
     assert.match(renderEntry(manager.getLeafEntry()!, true) ?? "", /start #2\nkeep #2/);
     await session.prompt("/reconstruct");
-    assert.match(chat.at(-1) ?? "", /skipped/i);
-    assert.match(renderEntry(manager.getLeafEntry()!, true) ?? "", /start #0\ndrop #0/);
-    await session.prompt("/reconstruct");
+    const skipped = manager.getBranch().find((entry) => renderEntry(entry)?.includes("Skipped invalid"));
+    const missing = manager.getBranch().find((entry) => renderEntry(entry)?.includes("did not return an edit plan"));
+    assert.ok(skipped);
+    assert.match(renderEntry(skipped, true) ?? "", /start #0\ndrop #0/);
+    assert.ok(missing);
+    assert.match(renderEntry(missing, true) ?? "", /The opening evidence looks useful/);
     assert.match(chat.at(-1) ?? "", /Reconstruction failed: Scripted provider failure/);
+    assert.equal(faux.getPendingResponseCount(), 1);
     await session.prompt("continue");
     assert.equal(answerText(outgoing), LONG_ANSWER);
   } finally {
@@ -307,7 +344,7 @@ test("requests one format correction before applying a plan without a start line
   }
 });
 
-test("keeps the original history when the format correction still has no start line", async () => {
+test("keeps the original history after three plans without a start line", async () => {
   const { session, faux, manager, chat } = await fixture(false);
   try {
     let outgoing!: TranscriptContext;
@@ -315,11 +352,13 @@ test("keeps the original history when the format correction still has no start l
       fauxAssistantMessage(LONG_ANSWER),
       fauxAssistantMessage("drop #2"),
       plan("keep #0\ndrop #2"),
+      plan("keep #0\ndrop #2"),
       (context) => { outgoing = context; return fauxAssistantMessage("continued"); },
     ]);
     await session.prompt("initial request");
     await session.prompt("/reconstruct");
     assert.match(chat.at(-1) ?? "", /first line must be start #N/i);
+    assert.equal(faux.getPendingResponseCount(), 1);
     assert.equal(manager.getBranch().some((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE), false);
     await session.prompt("continue");
     assert.equal(answerText(outgoing), LONG_ANSWER);
