@@ -1,80 +1,13 @@
 /** Exercise reconstruction through Pi's real request hooks with a scripted model. */
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync } from "node:fs";
-import { resolve, join } from "node:path";
+import { join } from "node:path";
 import { test } from "node:test";
 import type { TranscriptContext } from "@earendil-works/pi-ai";
-import { fauxAssistantMessage, fauxProvider, fauxText, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import {
-  createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager, type SessionEntry, type Theme,
-} from "@earendil-works/pi-coding-agent";
-import contextReconstructor from "../extensions/context-reconstructor/index.ts";
+import { fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { RECORD_TYPE } from "../extensions/context-reconstructor/history.ts";
-
-const LONG_ANSWER = "large evidence ".repeat(600);
-
-async function fixture(automatic: boolean, previous?: SessionManager) {
-  mkdirSync(".temp", { recursive: true });
-  const cwd = previous?.getCwd() ?? mkdtempSync(resolve(".temp", "pi-test-"));
-  const agentDir = join(cwd, "agent");
-  const faux = fauxProvider({ models: [{ id: "editor", contextWindow: 8192, maxTokens: 2048 }] });
-  const settings = SettingsManager.inMemory({
-    compaction: { enabled: automatic, reserveTokens: 6692, keepRecentTokens: 200 },
-    retry: { enabled: false },
-  });
-  const modelRuntime = await ModelRuntime.create({
-    authPath: join(agentDir, "auth.json"), modelsPath: null,
-    modelsStorePath: join(agentDir, "model-cache.json"), refreshOnCreate: false,
-  });
-  modelRuntime.registerNativeProvider(faux.provider);
-  const resourceLoader = new DefaultResourceLoader({
-    cwd, agentDir, settingsManager: settings, extensionFactories: [contextReconstructor],
-    noSkills: true, noContextFiles: true, noThemes: true, noPromptTemplates: true,
-    systemPrompt: "Fixed test instructions.",
-  });
-  await resourceLoader.reload();
-  const manager = previous ?? SessionManager.create(cwd, join(cwd, "sessions"));
-  const { session } = await createAgentSession({
-    cwd, agentDir, modelRuntime, model: faux.getModel(), resourceLoader, sessionManager: manager,
-    settingsManager: settings, noTools: "all",
-  });
-  const errors: unknown[] = [];
-  const theme = { fg: (_color: string, text: string) => text, bg: (_color: string, text: string) => text } as Theme;
-  const renderEntry = (entry: SessionEntry, expanded = false, width = 132) => {
-    if (entry.type !== "custom") return undefined;
-    return session.extensionRunner.getEntryRenderer(entry.customType)?.(entry, {
-      expanded, keyText: () => "ctrl+o", keyHint: (_key, description) => `ctrl+o ${description}`,
-    }, theme)?.render(width).map((line) => line.slice(1).trimEnd()).join("\n").trim();
-  };
-  const chat: string[] = [];
-  session.subscribe((event) => {
-    if (event.type !== "entry_appended") return;
-    const text = renderEntry(event.entry);
-    if (text) chat.push(text);
-  });
-  await session.bindExtensions({
-    mode: "tui",
-    uiContext: session.extensionRunner.getUIContext(),
-    onError: (error) => { errors.push(error); },
-  });
-  return { session, manager, faux, errors, chat, renderEntry };
-}
-
-function userText(context: TranscriptContext): string {
-  return context.messages
-    .filter((message) => message.role === "user")
-    .map((message) => typeof message.content === "string" ? message.content
-      : message.content.map((block) => block.type === "text" ? block.text : "").join(""))
-    .join("\n");
-}
-
-function answerText(context: TranscriptContext): string {
-  return context.messages
-    .filter((message) => message.role === "assistant")
-    .flatMap((message) => message.content)
-    .map((block) => block.type === "text" ? block.text : "").join("\n");
-}
+import { answerText, fixture, LONG_ANSWER, userText } from "./fixture.ts";
 
 function plan(script: string) {
   return fauxAssistantMessage(fauxToolCall("reconstruct", { script }));

@@ -4,18 +4,18 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { getCurrentSystemMessage, type TranscriptContext } from "@earendil-works/pi-ai";
 import {
   calculateContextTokens,
-  DEFAULT_COMPACTION_SETTINGS,
   estimateTokens,
   type ExtensionAPI,
   type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import { indexHistory, readRecord, RECORD_TYPE, renderHistory, type Row } from "./history.ts";
+import { editGuide, RECONSTRUCT_TOOL } from "./guidance.ts";
+import { indexHistory, readRecord, RECORD_TYPE, renderHistory, type RecordData, type Row } from "./history.ts";
 import { resolvePlan } from "./plan.ts";
-import { requestCorrection, requestScript } from "./planner.ts";
+import { MAX_PLAN_ATTEMPTS, requestCorrection, requestScript } from "./planner.ts";
 import type { PlanRejection } from "./script.ts";
+import { DEFAULT_SETTINGS, readSettings, threshold } from "./settings.ts";
+import { registerToolMode } from "./tool-mode.ts";
 import { NOTICE_TYPE, registerTranscript, replyDetail, requestDetail, type CardDetail } from "./transcript.ts";
-
-const MAX_PLAN_ATTEMPTS = 3;
 
 type Reconstruction =
   | { status: "applied" }
@@ -54,20 +54,6 @@ function recentUsage(messages: AgentMessage[], model: ExtensionContext["model"],
   return 0;
 }
 
-function threshold(pi: ExtensionAPI, ctx: ExtensionContext): number {
-  const model = ctx.model;
-  if (!model) return Infinity;
-  const flag = pi.getFlag("reconstruct-threshold");
-  if (typeof flag === "string" && /^\d+$/.test(flag) && Number.isSafeInteger(Number(flag)) && Number(flag) > 0) {
-    return Number(flag);
-  }
-  const settings = pi.getSettings().compaction;
-  if (settings?.enabled === false) return Infinity;
-  const reserve = settings?.modelOverrides?.[`${model.provider}/${model.id}`]?.reserveTokens
-    ?? settings?.reserveTokens ?? DEFAULT_COMPACTION_SETTINGS.reserveTokens;
-  return Math.max(1, model.contextWindow - reserve);
-}
-
 export default function contextReconstructor(pi: ExtensionAPI): void {
   const notice = registerTranscript(pi);
   const showRequest = (headline: string) => (request: TranscriptContext) => {
@@ -77,11 +63,21 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
   let active: AbortController | undefined;
   let shuttingDown = false;
   let lastAttempt: { message: string; model: ExtensionContext["model"] } | undefined;
+  let settings = DEFAULT_SETTINGS;
+  let toolMode: ReturnType<typeof registerToolMode> | undefined;
+  let toolGuide = "";
 
   function clearRun(): void {
     active?.abort();
     active = undefined;
     lastAttempt = undefined;
+    toolMode?.setRequest();
+  }
+
+  function save(record: RecordData, script?: string): void {
+    pi.appendEntry(RECORD_TYPE, { ...record, script });
+    toolMode?.setRequest();
+    editTime = Date.now();
   }
 
   function restore(ctx: ExtensionContext): void {
@@ -111,6 +107,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
           : requestCorrection(ctx, model, signal, retry.reason, retry.draft, progress("Asking for a corrected plan"));
         const plan = await (correction ?? requestScript(ctx, model, rows, signal, instructions, {
           retryReason: retry?.reason,
+          summaryGuide: settings.summaryGuide,
           onRequest: progress(retry ? "Asking for a new plan" : "Asking the model for an edit plan"),
         }));
         signal.throwIfAborted();
@@ -127,8 +124,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
         if ("record" in resolved) {
           const { record } = resolved;
           if (limit === undefined || contextTokens(renderHistory(rows, new Map(record.edits), record.summary)) < limit) {
-            pi.appendEntry(RECORD_TYPE, { ...record, script });
-            editTime = Date.now();
+            save(record, script);
             return { status: "applied" };
           }
           rejection = { reason: "The edit plan would not reduce the context size.", retry: "rewrite" };
@@ -162,9 +158,15 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
   });
   pi.on("session_start", (_event, ctx) => {
     restore(ctx);
-    const flag = pi.getFlag("reconstruct-threshold");
-    if (typeof flag === "string" && (!/^\d+$/.test(flag) || !Number.isSafeInteger(Number(flag)) || Number(flag) < 1)) {
-      notice("--reconstruct-threshold requires a positive integer; using Pi settings.", "warning");
+    settings = readSettings(pi, (message) => notice(message, "warning"));
+    if (settings.toolMode) {
+      toolMode = registerToolMode(pi, save);
+      toolGuide = editGuide(settings.summaryGuide, true);
+    }
+  });
+  pi.on("before_agent_start", (event) => {
+    if (toolMode && event.systemPromptOptions.selectedTools.includes(RECONSTRUCT_TOOL)) {
+      event.systemPromptOptions.sections[RECORD_TYPE] = toolGuide;
     }
   });
   pi.on("session_tree", (_event, ctx) => restore(ctx));
@@ -196,17 +198,36 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
   });
 
   pi.on("context_with_system", async (event, ctx) => {
-    const trigger = threshold(pi, ctx);
+    const trigger = threshold(settings.trigger, pi, ctx.model);
     const hasEdits = editTime !== undefined;
-    if (!hasEdits && (active || trigger === Infinity)) return;
+    if (!toolMode && !hasEdits && (active || trigger === Infinity)) return;
     const usage = trigger === Infinity ? 0 : recentUsage(event.messages, ctx.model, editTime ?? 0);
-    const originalEstimate = !hasEdits ? contextTokens(event.messages) : 0;
-    if (!hasEdits && Math.max(usage, originalEstimate) <= trigger) return;
+    const originalEstimate = !hasEdits && trigger !== Infinity ? contextTokens(event.messages) : 0;
+    if (!toolMode && !hasEdits && Math.max(usage, originalEstimate) <= trigger) return;
     const projection = ctx.sessionManager.buildSessionProjection();
     const rows = indexHistory(projection, event.messages);
+    const toolUser = toolMode?.setRequest(rows, ctx.model);
     if (!rows) return;
     const messages = hasEdits ? renderHistory(rows) : event.messages;
     const estimate = trigger === Infinity ? 0 : hasEdits ? contextTokens(messages) : originalEstimate;
+    if (toolMode) {
+      if (toolUser && Math.max(usage, estimate) > trigger &&
+          (lastAttempt?.message !== toolUser || lastAttempt.model !== ctx.model) &&
+          pi.getActiveTools().includes(RECONSTRUCT_TOOL)) {
+        lastAttempt = { message: toolUser, model: ctx.model };
+        notice("Context threshold reached. The model can use reconstruct.");
+        return {
+          messages: [...messages, {
+            role: "custom",
+            customType: NOTICE_TYPE,
+            content: "Context threshold reached. Use the reconstruct tool if older entries can be dropped or shortened.",
+            display: false,
+            timestamp: Date.now(),
+          }],
+        };
+      }
+      return hasEdits ? { messages } : undefined;
+    }
     const latest = rows.findLast((row) => row.role !== "SYSTEM")?.key;
     if (!active && latest && Math.max(usage, estimate) > trigger &&
         (lastAttempt?.message !== latest || lastAttempt.model !== ctx.model)) {

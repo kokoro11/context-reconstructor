@@ -14,13 +14,41 @@ Run `/reconstruct` to edit the current context or `/reconstruct keep the test fa
 
 Progress and results appear as `[reconstruct]` cards in the Pi conversation. Use Pi's expand key (`Ctrl+O` by default) to see a planning request, an edit plan, or a rejected reply with its tool arguments. Failed attempts are retried up to three attempts total. If all three fail, the context stays unchanged. Edits take effect on your next model request.
 
-Automatic reconstruction runs before a model request when the estimated context size exceeds the model's window minus Pi's `compaction.reserveTokens`. The estimate uses recent provider usage when available. Per-model reserve settings apply. Set `compaction.enabled` to `false` for manual use, or pass `--reconstruct-threshold 80000` to set an explicit automatic threshold in tokens.
-
 While the extension is loaded, use `/reconstruct` in place of `/compact`. If a provider rejects an over-limit request, reconstruct and retry the prompt.
+
+## Configure it
+
+Add a `context-reconstructor` object to your Pi `settings.json` or the project's `.pi/settings.json`. Run `/reload` after editing it.
+
+```json
+{
+  "context-reconstructor": {
+    "trigger": { "type": "context-threshold", "value": 80 },
+    "summaryGuide": "Record open decisions and the next concrete step.",
+    "toolMode": true
+  }
+}
+```
+
+Pi checks the estimated context size before each model request. The trigger selects the point above which reconstruction is requested:
+
+| `trigger.type` | `trigger.value` |
+| --- | --- |
+| `default` | Omit. Follow Pi's `compaction.enabled` and `reserveTokens`, including model overrides. |
+| `context-threshold` | Percentage of the model's context window, such as `80` for 80%. |
+| `context-tokens` | Context size in tokens, such as `80000`. |
+| `reserve-tokens` | Tokens to leave free, such as `16000`. |
+| `never` | Omit. Disable automatic runs and reminders. `/reconstruct` still works. |
+
+`default` is used if you omit `trigger`. The CLI flag `--reconstruct-threshold 80000` overrides the threshold unless the trigger is `never`.
+
+`summaryGuide` replaces the built-in summary instructions. Omit it for the built-in guide or use `""` to remove that section.
+
+With `toolMode: true`, Pi always offers the `reconstruct` tool with its instructions in the system prompt. The model can fetch an index and apply its own Edit-Script even below the threshold. Crossing the threshold only sends a reminder; it leaves the system prompt and tool list untouched. With `toolMode: false` (the default), the trigger starts a separate planning request.
 
 ## How edits work
 
-For each reconstruction, the model sees roles, estimated token counts, and previews of up to 128 UTF-8 bytes per entry. Index numbers are temporary and may change after reconstruction. A dedicated `reconstruct` call returns instructions like these:
+For each reconstruction, the model sees roles, estimated token counts, and previews of up to 128 UTF-8 bytes per entry. Index numbers are temporary and may change after reconstruction. The model submits instructions like these:
 
 ```text
 start #3
