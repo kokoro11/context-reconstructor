@@ -63,7 +63,7 @@ export function parseScript(
   }
 
   const candidates: Instruction[] = [];
-  let dropThinkLimit: number | null | undefined;
+  let dropThinkLimit: number | undefined;
   let summary: string | undefined;
   let skipped: string | undefined;
   for (let i = first + 1; i < lines.length; i++) {
@@ -79,12 +79,7 @@ export function parseScript(
     if (dropThink) {
       const limit = dropThink[1] === undefined ? DEFAULT_THINK_TOKENS : Number(dropThink[1]);
       if (!Number.isSafeInteger(limit)) skipped ??= INVALID_EDITS;
-      else if (dropThinkLimit === undefined || dropThinkLimit === limit) dropThinkLimit = limit;
-      else {
-        // Conflicting caps leave bulk removal disabled for this script.
-        dropThinkLimit = null;
-        skipped ??= INVALID_EDITS;
-      }
+      else dropThinkLimit = limit;
       continue;
     }
     // An ambiguous prefix invalidates the script, including its summary.
@@ -134,5 +129,5 @@ export function parseScript(
     else if (instruction.op !== "keep") instructions.push(instruction);
     i = j;
   }
-  return { start, instructions, dropThinkLimit: dropThinkLimit ?? undefined, summary, skipped };
+  return { start, instructions, dropThinkLimit, summary, skipped };
 }

@@ -160,8 +160,10 @@ test("drop_all_think defaults to 128 tokens and accepts a per-block token limit"
   for (const limit of ["-1", "1.5", "9007199254740992"]) {
     assert.ok("reason" in resolvePlan(`start #1\ndrop_all_think ${limit}`, rows));
   }
-  const conflict = resolveEdits("start #1\ndrop_all_think\ndrop_all_think 150\ndrop #5", rows);
-  assert.deepEqual(conflict.edits, [[rows[5].key, null]]);
+  const raised = resolveEdits("start #4\ndrop_all_think\ndrop_all_think 150", rows);
+  assert.deepEqual(raised.edits, [[rows[4].key, null]]);
+  const reset = resolveEdits("start #2\ndrop_all_think 150\ndrop_all_think\ndrop_all_think -1", rows);
+  assert.deepEqual(reset.edits, [[rows[2].key, null], [rows[3].key, null], [rows[4].key, null]]);
 });
 
 test("drop_all_think preserves explicit summaries, the prefix, and intact tool exchanges", () => {

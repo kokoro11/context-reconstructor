@@ -35,7 +35,7 @@ The next step is to test the resumed session.
 - `start` preserves every earlier entry exactly, giving the provider a stable prefix for prompt caching.
 - `keep` retains the original entry. `truncate` retains the first 128 UTF-8 bytes of each non-`THINK` entry by default. Append a nonnegative integer to set the byte limit per entry. The truncation marker is separate from that limit. Quoted text replaces one entry or turns a whole range into one summary. `drop` removes the selected entries.
 - `THINK` entries stay whole. Bare or numeric `truncate` drops a `THINK` entry when its indexed token count exceeds the limit (128 by default), including within a range. Quoted `truncate` replaces even a single `THINK` entry with a `SUMMARY`. An opaque `THINK` entry shows a preview only if the provider supplies readable text.
-- `drop_all_think` removes unprotected `THINK` entries above 128 tokens. Use `drop_all_think 256` to set a different per-entry limit. Explicit summary replacements survive. Set `start` at or before the first entry targeted for bulk removal.
+- `drop_all_think` removes unprotected `THINK` entries above 128 tokens. Use `drop_all_think 256` to set a different per-entry limit. Only the last valid `drop_all_think` line takes effect. Explicit summary replacements survive. Set `start` at or before the first entry targeted for bulk removal.
 - `summary>` appends a multiline summary. Previous summaries appear in the next index and can be edited again.
 - `<<<fail_current_reconstruct>>>` anywhere in the script, including in a replacement or summary, rejects the entire draft. The model gets one fresh attempt with the history index. If it rejects the new draft, the context stays as it was.
 

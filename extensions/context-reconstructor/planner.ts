@@ -27,8 +27,8 @@ Keep native tool calls with their results and any required signed thinking. If y
 - ${START_FORMAT}
 - \`keep #N\` or \`keep #N~M\`: Retain the selected entries in full.
 - \`drop #N\` or \`drop #N~M\`: Remove the selected entries.
-- \`drop_all_think\` or \`drop_all_think n\`: Remove every unprotected THINK block above ${DEFAULT_THINK_TOKENS} tokens or above \`n\` tokens, respectively. Set \`start\` at or before the first affected block. This overrides \`keep\` and numeric truncation for those blocks but preserves explicit summary replacements.
-- \`truncate\`: THINK blocks are kept, dropped, or replaced with a summary as whole blocks.
+- \`drop_all_think\` or \`drop_all_think n\`: Remove every unprotected THINK block above ${DEFAULT_THINK_TOKENS} tokens or above \`n\` tokens, respectively. Only the last valid \`drop_all_think\` line takes effect. Set \`start\` at or before the first affected block. This overrides \`keep\` and numeric truncation for those blocks but preserves explicit summary replacements.
+- \`truncate\`: THINK blocks are never truncated by bytes.
   - \`truncate #N\`, \`truncate #N~M\`, \`truncate #N n\`, or \`truncate #N~M n\`: Retain a prefix of up to the default byte limit or \`n\` bytes from each selected entry. For THINK, use the limit in tokens instead: drop the block if it exceeds the limit, otherwise keep it intact.
   - \`truncate #N "summary"\` or \`truncate #N~M "summary"\`: Replace one entry's content with the supplied text, or replace a range with one SUMMARY. A single THINK replacement also becomes a SUMMARY. Quote the replacement as a JSON string.
 - \`summary>\`: Optional. Put it on its own line at the end of the editing commands. Everything after it is the appended summary.
