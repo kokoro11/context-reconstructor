@@ -49,7 +49,9 @@ test("replays prefix, paired stubs, JSON replacements, and a multiline tail summ
   assert.equal(rendered[2].content[0], rows[2].block);
   assert.match(rendered[2].content[1].type === "text" ? rendered[2].content[1].text : "", /\[Tool call\] example .*\.{3}\[TRUNCATED\]$/);
   assert.equal(rendered[3].role, "custom");
-  assert.equal(rendered[3].content, `[TOOLRESULT]\n${"🦉".repeat(32)}...[TRUNCATED]`);
+  assert.deepEqual(rendered[3].content, [
+    fauxText("[Tool result: example]\n"), fauxText(`${"🦉".repeat(32)}...[TRUNCATED]`),
+  ]);
   assert.equal(rendered[4].role, "assistant");
   assert.deepEqual(rendered[4].content, [{ type: "text", text: 'answer "ok"\nnext' }]);
   assert.equal(rendered[5], messages[5]);
@@ -193,8 +195,9 @@ test("signed THINK can be removed only with the native tool exchange it supports
   assert.ok("reason" in quoted);
   assert.match(quoted.reason, /tool exchange/);
 
-  const kept = resolveEdits("start #2\ndrop_all_think 0\nkeep #2\ndrop #3\nsummary>\nTool work remains.", rows);
+  const kept = resolveEdits("start #4\ndrop #4\nsummary>\nTool work remains.", rows);
   assert.deepEqual(kept.edits, []);
+  assert.match(kept.warning ?? "", /Set start at or before #3/);
   assert.equal(kept.summary, "Tool work remains.");
 
   const dropped = resolveEdits("start #2\ndrop #2~4", rows);
@@ -245,12 +248,23 @@ test("malformed, conflicting, protected, and out-of-range directives keep their 
   }
 });
 
-test("invalid tool edits preserve both sides without discarding unrelated edits", () => {
-  const rows = indexHistory(history().buildSessionProjection())!;
-  for (const invalid of ["drop #3", "drop #4", 'truncate #4~4 "separate summary"']) {
-    const plan = resolveEdits(`start #2\n${invalid}\ndrop #5`, rows);
-    assert.deepEqual(plan.edits, [[rows[5].key, null]]);
-  }
+test("dropping only a result replays the call arguments as history", () => {
+  const session = history();
+  const rows = indexHistory(session.buildSessionProjection());
+  const record = resolveEdits("start #3\ndrop #4", rows);
+  session.appendCustomEntry(RECORD_TYPE, record);
+  const updated = indexHistory(session.buildSessionProjection());
+  assert.deepEqual(updated.map((row) => row.role), ["SYSTEM", "USER", "THINK", "TOOLCALL", "ASSISTANT", "USER"]);
+  const [system, user, assistant] = renderHistory(updated);
+  assert.equal(system, rows[0].message);
+  assert.equal(user, rows[1].message);
+  assert.equal(assistant.role, "assistant");
+  assert.equal(assistant.content[0], rows[2].block);
+  assert.deepEqual(assistant.content[1], fauxText(`[Tool call] example ${JSON.stringify({ input: "value".repeat(60) })}`));
+});
+
+test("editing a result in place preserves its native tool call", () => {
+  const rows = indexHistory(history().buildSessionProjection());
   const plan = resolveEdits('start #3\ntruncate #4 "shorter result"', rows);
   const result = renderHistory(rows, new Map(plan.edits))[3];
   assert.equal(result.role, "toolResult");
@@ -258,7 +272,7 @@ test("invalid tool edits preserve both sides without discarding unrelated edits"
   assert.deepEqual(result.content, [{ type: "text", text: "shorter result" }]);
 });
 
-test("a detached parallel result cannot interrupt the remaining native exchange", () => {
+test("parallel tool history keeps surviving entries in order after a partial drop", () => {
   const session = SessionManager.inMemory(process.cwd());
   session.appendMessage({ role: "user", timestamp: 1, content: "do both jobs" });
   session.appendMessage(fauxAssistantMessage([
@@ -270,15 +284,21 @@ test("a detached parallel result cannot interrupt the remaining native exchange"
       content: [{ type: "text", text: toolCallId }],
     });
   }
-  const rows = indexHistory(session.buildSessionProjection())!;
-  const blocked = resolvePlan("start #2\ntruncate #2 128\ntruncate #4 128", rows);
-  assert.ok("reason" in blocked);
-  assert.match(blocked.reason, /tool exchange/);
+  const rows = indexHistory(session.buildSessionProjection());
   const drop = resolveEdits("start #2\ndrop #2\ndrop #4", rows);
   const result = renderHistory(rows, new Map(drop.edits));
   assert.deepEqual(result.slice(1), [
     { ...rows[3].message, content: [rows[3].block] }, rows[5].message,
   ]);
+
+  session.appendCustomEntry(RECORD_TYPE, resolveEdits("start #2\ndrop #2", rows));
+  const [, historicalCall, firstResult, secondResult] = renderHistory(indexHistory(session.buildSessionProjection()));
+  assert.equal(historicalCall.role, "assistant");
+  assert.deepEqual(historicalCall.content, [fauxText("[Tool call] second {}")]);
+  assert.equal(firstResult.role, "custom");
+  assert.deepEqual(firstResult.content, [fauxText("[Tool result: first]\n"), fauxText("first")]);
+  assert.equal(secondResult.role, "custom");
+  assert.deepEqual(secondResult.content, [fauxText("[Tool result: second]\n"), fauxText("second")]);
 });
 
 test("does not use positional edits on a transcript changed by another extension", () => {

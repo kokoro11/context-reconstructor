@@ -17,6 +17,8 @@ export interface RecordData {
   summary?: string;
   /** The model's proposal, shown in chat and never replayed as context. */
   script?: string;
+  /** Tool entries replayed as history, with their original payloads intact. */
+  detached?: string[];
   /** Explains tool exchange ranges preserved while applying the rest of the plan. */
   warning?: string;
 }
@@ -28,6 +30,7 @@ export interface Row {
   message: AgentMessage;
   block?: AssistantBlock;
   edit?: NonNullable<Edit>;
+  detached?: boolean;
   reasoningTokens?: number;
 }
 
@@ -55,6 +58,8 @@ export function readRecord(value: unknown): RecordData | undefined {
   if (record?.version !== 1 || !Array.isArray(record.edits) ||
       (record.summary !== undefined && typeof record.summary !== "string") ||
       (record.warning !== undefined && typeof record.warning !== "string") ||
+      (record.detached !== undefined && (!Array.isArray(record.detached) ||
+        !record.detached.every((key) => typeof key === "string"))) ||
       !record.edits.every((edit) => Array.isArray(edit) && typeof edit[0] === "string" && isEdit(edit[1]))) {
     return undefined;
   }
@@ -85,12 +90,14 @@ export function indexHistory(projection: SessionProjection, request?: readonly A
   if (request && !isDeepStrictEqual(request, projection.messages)) return undefined;
 
   const edits = new Map<string, Edit>();
+  const detached = new Set<string>();
   const tails = new Map<string, string>();
   for (const { sourceEntry } of projection.entries) {
     if (sourceEntry.type !== "custom" || sourceEntry.customType !== RECORD_TYPE) continue;
     const record = readRecord(sourceEntry.data);
     if (!record) continue;
     for (const [key, edit] of record.edits) edits.set(key, edit);
+    if (record.detached) for (const key of record.detached) detached.add(key);
     if (record.summary) tails.set(sourceEntry.id, record.summary);
   }
 
@@ -100,7 +107,10 @@ export function indexHistory(projection: SessionProjection, request?: readonly A
     const protectedRow = role === "SYSTEM";
     const edit = protectedRow ? undefined : edits.get(key);
     if (edit === null) return;
-    rows.push({ key, role: edit?.summary ? "SUMMARY" : role, protected: protectedRow, message, block, edit, reasoningTokens });
+    rows.push({
+      key, role: edit?.summary ? "SUMMARY" : role, protected: protectedRow, message, block, edit,
+      detached: detached.has(key), reasoningTokens,
+    });
   };
   if (projection.messages[0]?.role !== "system") {
     // An empty or legacy branch may have no saved system entry yet.
@@ -197,7 +207,9 @@ export function hiddenReasoningSavings(rows: readonly Row[], changes: ReadonlyMa
   return tokens;
 }
 
-export function renderHistory(rows: readonly Row[], changes?: ReadonlyMap<string, Edit>, summary?: string): AgentMessage[] {
+export function renderHistory(
+  rows: readonly Row[], changes?: ReadonlyMap<string, Edit>, summary?: string, detached?: ReadonlySet<string>,
+): AgentMessage[] {
   const messages: AgentMessage[] = [];
   const calls = new Set<string>();
   let assistant: AssistantMessage | undefined;
@@ -216,6 +228,7 @@ export function renderHistory(rows: readonly Row[], changes?: ReadonlyMap<string
     const change = changes?.get(row.key);
     const edit = change === undefined ? row.edit : change;
     if (edit === null) continue;
+    const asHistory = row.detached || detached?.has(row.key);
     const { message, block } = row;
     if (message.role === "assistant" && block && row.role !== "SUMMARY" && !edit?.summary) {
       if (assistant !== message) {
@@ -226,6 +239,9 @@ export function renderHistory(rows: readonly Row[], changes?: ReadonlyMap<string
         const label = row.role === "THINK" ? "[Thinking] " : row.role === "TOOLCALL" ? "[Tool call] " : "";
         blocks.push({ type: "text", text: label + edit.text });
         unchanged = false;
+      } else if (asHistory && block.type === "toolCall") {
+        blocks.push({ type: "text", text: `[Tool call] ${block.name} ${JSON.stringify(block.arguments)}` });
+        unchanged = false;
       } else {
         blocks.push(block);
         if (block.type === "toolCall") calls.add(block.id);
@@ -233,7 +249,13 @@ export function renderHistory(rows: readonly Row[], changes?: ReadonlyMap<string
       continue;
     }
     flush();
-    if (!edit) {
+    if (asHistory && message.role === "toolResult" && row.role !== "SUMMARY" && !edit?.summary) {
+      const heading: TextContent = { type: "text", text: `[Tool result: ${message.toolName}]\n` };
+      messages.push({
+        role: "custom", customType: RECORD_TYPE, display: false, timestamp: message.timestamp,
+        content: edit ? [heading, { type: "text", text: edit.text }] : [heading, ...message.content],
+      });
+    } else if (!edit) {
       messages.push(message);
     } else if (row.role === "SUMMARY" || edit.summary) {
       messages.push(summaryMessage(edit.text, message.timestamp));

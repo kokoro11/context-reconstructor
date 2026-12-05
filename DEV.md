@@ -12,7 +12,7 @@ The entry point replaces native compaction by cancelling `session_before_compact
 
 `transcript.ts` displays edit records and notices as Pi chat cards. `planner.ts` passes the same normalized transcript to the progress card and the model registry, including on retries. Only resolved edits are replayed. Notice entries are skipped when checking whether the history changed during planning, and Pi keeps them out of model requests.
 
-Pi represents several indexed rows in one assistant message. `renderHistory` reuses unchanged messages and blocks and rebuilds only affected messages. Quoted thinking replacements become summaries, tool-call edits become historical text, and results keep the native envelope when their original call remains. Tool batches and overlapping atomic ranges are validated together so the provider never needs a fabricated result to compensate for an edit. The provider still controls its own message encoding and cache policy.
+Pi represents several indexed rows in one assistant message. `renderHistory` reuses unchanged messages and blocks and rebuilds only affected messages. `tool-spans.ts` keeps complete exchanges native when possible. It records which surviving calls or results to send as ordinary history, preserving their content and order without fabricating a tool reply. Edits that would change the protected prefix or invalidate native signed thinking still fall back to keep. The provider controls its own message encoding and cache policy.
 
 For `THINK` token limits, `history.ts` uses reported reasoning usage when a response has exactly one thinking block. Otherwise it estimates from readable text; opaque payload bytes are provider metadata.
 

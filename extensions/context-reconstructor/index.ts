@@ -43,7 +43,8 @@ function contextTokens(messages: AgentMessage[]): number {
 
 function reducesContext(rows: readonly Row[], record: RecordData, limit: number): boolean {
   const changes = new Map(record.edits);
-  const projected = contextTokens(renderHistory(rows, changes, record.summary));
+  const detached = record.detached ? new Set(record.detached) : undefined;
+  const projected = contextTokens(renderHistory(rows, changes, record.summary, detached));
   return projected < limit + hiddenReasoningSavings(rows, changes);
 }
 
