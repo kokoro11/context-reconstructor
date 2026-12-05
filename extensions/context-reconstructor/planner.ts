@@ -1,6 +1,6 @@
 /** Ask the current Pi model for an Edit-Script in an isolated request. */
 
-import { uuidv7, type AssistantMessage } from "@earendil-works/pi-ai";
+import { normalizeContext, uuidv7, type AssistantMessage, type TranscriptContext } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { rowHead, rowTokens, type Row } from "./history.ts";
@@ -37,6 +37,7 @@ const TOOL = {
 
 type PlanResponse = { response: AssistantMessage } & ({ script: string } | { reason: string; reply?: string });
 type PlannerModel = NonNullable<ExtensionContext["model"]>;
+type OnRequest = (request: TranscriptContext) => void;
 
 function outputBudget(model: PlannerModel): number {
   return Math.min(4096, model.maxTokens, Math.floor(model.contextWindow / 4));
@@ -81,7 +82,7 @@ export function requestScript(
   rows: readonly Row[],
   signal: AbortSignal,
   instructions: string,
-  { onRequest, retryReason }: { onRequest?: (input: string) => void; retryReason?: string } = {},
+  { onRequest, retryReason }: { onRequest?: OnRequest; retryReason?: string } = {},
 ): Promise<PlanResponse> {
   const maxTokens = outputBudget(model);
   const retry = retryReason ? `Previous attempt rejected: ${retryReason}\nWrite a new Edit-Script from scratch using the index below.\n\n` : "";
@@ -89,31 +90,35 @@ export function requestScript(
   const prefix = `${retry}${focus}Compression Hint:\n`;
   const hint = compressionHint(rows, inputBudget(model, maxTokens, GUIDE) - prefix.length);
   if (maxTokens < 1 || hint === undefined) throw new Error("The history index exceeds the model's context window.");
-  const input = prefix + hint;
-  onRequest?.(input);
-  return submitScript(ctx, model, signal, GUIDE, input, maxTokens);
+  return submitScript(ctx, model, signal, GUIDE, prefix + hint, maxTokens, onRequest);
 }
 
 export function requestCorrection(
   ctx: ExtensionContext, model: PlannerModel, signal: AbortSignal, reason: string, script: string,
+  onRequest?: OnRequest,
 ): Promise<PlanResponse> {
   const maxTokens = outputBudget(model);
   const input = `Validation error: ${reason}\n\nPrevious edit plan:\n${script}`;
   if (maxTokens < 1 || input.length > inputBudget(model, maxTokens, CORRECTION_GUIDE)) {
     throw new Error("The edit plan is too long to ask the model for a correction.");
   }
-  return submitScript(ctx, model, signal, CORRECTION_GUIDE, input, maxTokens);
+  return submitScript(ctx, model, signal, CORRECTION_GUIDE, input, maxTokens, onRequest);
 }
 
 async function submitScript(
   ctx: ExtensionContext, model: PlannerModel, signal: AbortSignal, systemPrompt: string, input: string, maxTokens: number,
+  onRequest?: OnRequest,
 ): Promise<PlanResponse> {
   signal.throwIfAborted();
-  const response = await ctx.modelRegistry.streamSimple(model, {
+  const request = normalizeContext({
     systemPrompt,
     messages: [{ role: "user", content: input, timestamp: Date.now() }],
     tools: [TOOL],
-  }, { signal, maxTokens, cacheRetention: "none", sessionId: uuidv7() }).result();
+  });
+  onRequest?.(request);
+  const response = await ctx.modelRegistry.streamSimple(
+    model, request, { signal, maxTokens, cacheRetention: "none", sessionId: uuidv7() },
+  ).result();
   signal.throwIfAborted();
 
   if (response.stopReason === "error") throw new Error(response.errorMessage ?? "The model could not plan reconstruction.");

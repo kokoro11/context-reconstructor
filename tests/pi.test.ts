@@ -41,11 +41,11 @@ async function fixture(automatic: boolean, previous?: SessionManager) {
   });
   const errors: unknown[] = [];
   const theme = { fg: (_color: string, text: string) => text, bg: (_color: string, text: string) => text } as Theme;
-  const renderEntry = (entry: SessionEntry, expanded = false) => {
+  const renderEntry = (entry: SessionEntry, expanded = false, width = 132) => {
     if (entry.type !== "custom") return undefined;
     return session.extensionRunner.getEntryRenderer(entry.customType)?.(entry, {
       expanded, keyText: () => "ctrl+o", keyHint: (_key, description) => `ctrl+o ${description}`,
-    }, theme)?.render(132).map((line) => line.trim()).join("\n").trim();
+    }, theme)?.render(width).map((line) => line.trim()).join("\n").trim();
   };
   const chat: string[] = [];
   session.subscribe((event) => {
@@ -80,8 +80,21 @@ function plan(script: string) {
   return fauxAssistantMessage(fauxToolCall("reconstruct", { script }));
 }
 
+function assertRequestCard(card: string | undefined, context: TranscriptContext) {
+  assert.ok(card);
+  const [system, user] = context.messages;
+  assert.equal(context.messages.length, 2);
+  assert.equal(system.role, "system");
+  assert.equal(user.role, "user");
+  assert.equal(typeof system.content, "string");
+  assert.equal(typeof user.content, "string");
+  const tools = JSON.stringify(system.toolsAdded, null, 2).split("\n").map((line) => line.trim()).join("\n");
+  assert.equal(card.slice(card.indexOf("\n") + 1).trimStart(),
+    `[SYSTEM]\n${system.content}\n\n[TOOLS]\n${tools}\n\n[USER]\n${user.content}`);
+}
+
 test("automatic reconstruction replaces a rejected draft before sending the edited history", async () => {
-  const { session, faux, manager, errors, chat } = await fixture(true);
+  const { session, faux, manager, errors, chat, renderEntry } = await fixture(true);
   try {
     const requests: TranscriptContext[] = [];
     const longAnswer = "large evidence " + "🦉".repeat(5000);
@@ -89,10 +102,12 @@ test("automatic reconstruction replaces a rejected draft before sending the edit
       (context) => { requests.push(context); return fauxAssistantMessage(longAnswer); },
       (context) => {
         requests.push(context);
+        assertRequestCard(renderEntry(manager.getLeafEntry()!, true, 2048), context);
         return plan('start #2\ntruncate #2 "discarded evidence"\nsummary>\n<<<fail_current_reconstruct>>>');
       },
       (context) => {
         requests.push(context);
+        assertRequestCard(renderEntry(manager.getLeafEntry()!, true, 2048), context);
         assert.equal(manager.getBranch().some((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE), false);
         return plan('start #2\ntruncate #2 "short evidence"\nsummary>\nimportant fact');
       },
@@ -173,31 +188,27 @@ test("manual edits survive restart, reindex summaries, and stay on the branch th
   }
 });
 
-test("manual reconstruction shows progress and a result in chat for an Edit-Script returned as text", async () => {
+test("manual progress shows the complete model request and the result directly shows the Edit-Script", async () => {
   const { session, manager, faux, chat, renderEntry } = await fixture(false);
   try {
     let outgoing!: TranscriptContext;
     let chatDuringPlanning: string | undefined;
-    let expandedPlanning: string | undefined;
-    let modelInput: string | undefined;
     faux.setResponses([
       fauxAssistantMessage("Evidence for the planner."),
       (context) => {
         chatDuringPlanning = chat.at(-1);
-        expandedPlanning = renderEntry(manager.getLeafEntry()!, true);
-        modelInput = userText(context);
+        assertRequestCard(renderEntry(manager.getLeafEntry()!, true, 2048), context);
+        assert.match(userText(context), /User focus: "keep the evidence"\n\nCompression Hint:/);
         return fauxAssistantMessage('```text\nstart #2\ntruncate #2 "short evidence"\n```');
       },
       (context) => { outgoing = context; return fauxAssistantMessage("continued"); },
     ]);
     await session.prompt("initial request");
-    await session.prompt("/reconstruct");
-    assert.match(chatDuringPlanning ?? "", /\[reconstruct\].*ctrl\+o.*index/);
-    assert.ok(modelInput);
-    assert.match(modelInput, /Compression Hint:/);
-    assert.ok(expandedPlanning?.includes(modelInput));
+    await session.prompt("/reconstruct keep the evidence");
+    assert.match(chatDuringPlanning ?? "", /\[reconstruct\].*ctrl\+o.*request/);
     assert.match(chat.at(-1) ?? "", /\[reconstruct\].*1 entry edited/);
-    assert.match(renderEntry(manager.getLeafEntry()!, true) ?? "", /start #2\ntruncate #2 "short evidence"/);
+    assert.match(renderEntry(manager.getLeafEntry()!, true) ?? "",
+      /^\[reconstruct\] Context reconstructed: 1 entry edited\.\n\nstart #2\ntruncate #2 "short evidence"$/);
     await session.prompt("continue");
     assert.equal(answerText(outgoing), "short evidence");
     assert.equal(userText(outgoing), "initial request\ncontinue");
@@ -241,7 +252,7 @@ test("manual reconstruction explains in chat why it kept the context unchanged o
 });
 
 test("requests one format correction before applying a plan without a start line", async () => {
-  const { session, manager, faux, chat } = await fixture(false);
+  const { session, manager, faux, chat, renderEntry } = await fixture(false);
   const broken = "keep #0\ndrop #1~#2\nsummary>\nThe earlier exchange is complete.";
   const corrected = "start #1\ndrop #1~2\nsummary>\nThe earlier exchange is complete.";
   try {
@@ -250,6 +261,7 @@ test("requests one format correction before applying a plan without a start line
       (context) => { requests.push(context); return fauxAssistantMessage(LONG_ANSWER); },
       plan(broken),
       (context) => {
+        assertRequestCard(renderEntry(manager.getLeafEntry()!, true, 2048), context);
         assert.match(userText(context), /first line must be start #N/i);
         assert.ok(userText(context).includes(broken));
         assert.equal(manager.getBranch().some((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE), false);

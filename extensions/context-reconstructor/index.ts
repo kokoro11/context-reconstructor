@@ -1,7 +1,7 @@
 /** Wire branch-local reconstruction into Pi's request, command, and session lifecycle. */
 
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { getCurrentSystemMessage } from "@earendil-works/pi-ai";
+import { getCurrentSystemMessage, type TranscriptContext } from "@earendil-works/pi-ai";
 import {
   calculateContextTokens,
   DEFAULT_COMPACTION_SETTINGS,
@@ -12,7 +12,7 @@ import {
 import { indexHistory, readRecord, RECORD_TYPE, renderHistory, type Row } from "./history.ts";
 import { resolvePlan } from "./plan.ts";
 import { requestCorrection, requestScript } from "./planner.ts";
-import { NOTICE_TYPE, registerTranscript, type CardDetail } from "./transcript.ts";
+import { NOTICE_TYPE, registerTranscript, requestDetail, type CardDetail } from "./transcript.ts";
 
 type Reconstruction =
   | { status: "applied" }
@@ -67,6 +67,9 @@ function threshold(pi: ExtensionAPI, ctx: ExtensionContext): number {
 
 export default function contextReconstructor(pi: ExtensionAPI): void {
   const notice = registerTranscript(pi);
+  const showRequest = (headline: string) => (request: TranscriptContext) => {
+    notice(headline, "info", requestDetail(request));
+  };
   let editTime: number | undefined;
   let active: AbortController | undefined;
   let shuttingDown = false;
@@ -101,9 +104,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
       let corrected = false;
       let rewritten = false;
       let plan = await requestScript(ctx, model, rows, signal, instructions, {
-        onRequest: limit === undefined
-          ? (text) => notice("Asking the model for an edit plan…", "info", { kind: "index", text })
-          : undefined,
+        onRequest: showRequest("Asking the model for an edit plan…"),
       });
       for (;;) {
         signal.throwIfAborted();
@@ -121,15 +122,17 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
           const { reason, retry } = resolved;
           if (retry === "format" && !corrected) {
             corrected = true;
-            if (limit === undefined) notice(`${reason} Asking for a corrected plan…`, "warning", detail);
-            plan = await requestCorrection(ctx, model, signal, reason, plan.script);
+            plan = await requestCorrection(ctx, model, signal, reason, plan.script, showRequest("Asking for a corrected plan…"));
             continue;
           }
           if (retry === "rewrite") {
             if (rewritten) return { status: "failed", reason, detail };
             rewritten = true;
-            notice(`${reason} Asking for a new plan…`, "warning", detail);
-            plan = await requestScript(ctx, model, rows, signal, instructions, { retryReason: reason });
+            notice(reason, "warning", detail);
+            plan = await requestScript(ctx, model, rows, signal, instructions, {
+              retryReason: reason,
+              onRequest: showRequest("Asking for a new plan…"),
+            });
             continue;
           }
           return { status: "unchanged", reason, detail };

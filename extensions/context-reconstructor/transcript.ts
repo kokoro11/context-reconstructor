@@ -1,6 +1,7 @@
 /** Render reconstruction activity in Pi's chat using model-invisible session entries. */
 
 import { stripVTControlCharacters } from "node:util";
+import { contentText, getSystemMessageText, type TranscriptContext } from "@earendil-works/pi-ai";
 import type { EntryRenderOptions, ExtensionAPI, Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
 import { Box, Spacer, Text } from "@earendil-works/pi-tui";
 import { readRecord, RECORD_TYPE } from "./history.ts";
@@ -8,8 +9,9 @@ import { readRecord, RECORD_TYPE } from "./history.ts";
 export const NOTICE_TYPE = "context-reconstructor:notice";
 type Tone = "info" | "warning" | "error";
 const DETAILS = {
-  index: { label: "History index sent to the model", hint: "to view index" },
-  script: { label: "Model's proposed edit plan (Edit-Script)", hint: "to view edit plan" },
+  index: { hint: "to view index" },
+  request: { hint: "to view request" },
+  script: { hint: "to view edit plan" },
   reply: { label: "Model reply", hint: "to view reply" },
   summary: { label: "Context summary", hint: "to view summary" },
 } as const;
@@ -31,7 +33,7 @@ function card(
   box.addChild(new Text(`${label} ${title}${hint ? ` (${hint})` : ""}`, 0, 0));
   if (expanded && view && detail) {
     box.addChild(new Spacer(1));
-    box.addChild(new Text(theme.fg("customMessageLabel", view.label), 0, 0));
+    if ("label" in view) box.addChild(new Text(theme.fg("customMessageLabel", view.label), 0, 0));
     box.addChild(new Text(theme.fg("customMessageText", plainText(detail.text)), 0, 0));
   }
   return box;
@@ -39,6 +41,21 @@ function card(
 
 function plainText(text: string): string {
   return stripVTControlCharacters(text).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
+}
+
+export function requestDetail({ messages }: TranscriptContext): CardDetail {
+  const sections: string[] = [];
+  for (const message of messages) {
+    if (message.role === "system") {
+      sections.push(`[SYSTEM]\n${getSystemMessageText(message)}`);
+      if (message.toolsAdded?.length) sections.push(`[TOOLS]\n${JSON.stringify(message.toolsAdded, null, 2)}`);
+    } else if (message.role === "user") {
+      sections.push(`[USER]\n${contentText(message.content)}`);
+    } else {
+      sections.push(`[${message.role.toUpperCase()}]\n${JSON.stringify(message, null, 2)}`);
+    }
+  }
+  return { kind: "request", text: sections.join("\n\n") };
 }
 
 export function registerTranscript(pi: ExtensionAPI) {
