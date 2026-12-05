@@ -1,7 +1,7 @@
 /** Resolve script instructions into sparse edits, keeping tool exchanges replayable. */
 
 import { rowHead, rowTokens, type Edit, type RecordData, type Row } from "./history.ts";
-import { DEFAULT_PREFIX_BYTES, DEFAULT_THINK_TOKENS, utf8Prefix } from "./prefix.ts";
+import { utf8Prefix } from "./prefix.ts";
 import { parseScript, type PlanRejection } from "./script.ts";
 
 const MARKER = "...[TRUNCATED]";
@@ -95,17 +95,19 @@ export function resolvePlan(
   const { start, instructions, dropThinkLimit, summary, skipped } = parsed;
   const edits = new Map<string, Edit>();
   let reverted = false;
-  for (const { op, from, to, range, text, limit } of instructions) {
+  for (const instruction of instructions) {
+    const { op, from, to } = instruction;
     for (let i = from; i <= to; i++) {
       const row = rows[i];
-      if (op === "drop" || (text !== undefined && i !== from)) {
+      if (op === "drop" || (op === "replace" && i !== from)) {
         edits.set(row.key, null);
-      } else if (text !== undefined) {
+      } else if (op === "replace") {
+        const { text, range } = instruction;
         edits.set(row.key, range || row.role === "SUMMARY" || row.role === "THINK" ? { text, summary: true } : { text });
       } else if (row.role === "THINK") {
-        if (exceedsThinkLimit(row, limit ?? DEFAULT_THINK_TOKENS)) edits.set(row.key, null);
+        if (rowTokens(row) > instruction.limit) edits.set(row.key, null);
       } else {
-        const text = stub(row, limit ?? DEFAULT_PREFIX_BYTES);
+        const text = stub(row, instruction.limit);
         edits.set(row.key, row.role === "SUMMARY" ? { text, summary: true } : { text });
       }
     }

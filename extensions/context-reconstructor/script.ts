@@ -1,15 +1,16 @@
 /** Parse Edit-Script into disjoint, protected-prefix-aware instructions. */
 
-import { DEFAULT_THINK_TOKENS } from "./prefix.ts";
-
-export interface Instruction {
-  op: "keep" | "truncate" | "drop";
+interface Target {
   from: number;
   to: number;
-  range: boolean;
-  text?: string;
-  limit?: number;
 }
+
+type Instruction = Target & (
+  | { op: "drop" }
+  | { op: "truncate"; limit: number }
+  | { op: "replace"; text: string; range: boolean }
+);
+type Candidate = Instruction | (Target & { op: "keep" });
 
 interface Script {
   start: number;
@@ -29,7 +30,7 @@ export const REJECT_MARKER = "<<<fail_current_reconstruct>>>";
 const INVALID_EDITS = "Skipped invalid, conflicting, or protected edits.";
 const START = /^start[ \t]+#(\d+)$/;
 const EDIT = /^(keep|truncate|drop)[ \t]+#(\d+)(?:~(\d+))?(?:[ \t]+(?:("(?:[^"\\]|\\.)*")|(\d+)))?$/;
-const DROP_ALL_THINK = /^drop_all_think(?:[ \t]+(\d+))?$/;
+const DROP_ALL_THINK = /^drop_all_think[ \t]+(\d+)$/;
 const SCRIPT_OPENING = /^(?:(?:start|keep|truncate|drop)[ \t]+#\d+|summary>$)/;
 const EXTRA_RANGE_HASH = /^(?:keep|truncate|drop)[ \t]+#\d+~#\d+/;
 
@@ -62,7 +63,7 @@ export function parseScript(
     protectedCount[i + 1] = protectedCount[i] + Number(rows[i].protected);
   }
 
-  const candidates: Instruction[] = [];
+  const candidates: Candidate[] = [];
   let dropThinkLimit: number | undefined;
   let summary: string | undefined;
   let skipped: string | undefined;
@@ -77,9 +78,9 @@ export function parseScript(
     }
     const dropThink = DROP_ALL_THINK.exec(line);
     if (dropThink) {
-      const limit = dropThink[1] === undefined ? DEFAULT_THINK_TOKENS : Number(dropThink[1]);
-      if (!Number.isSafeInteger(limit)) skipped ??= INVALID_EDITS;
-      else dropThinkLimit = limit;
+      const limit = Number(dropThink[1]);
+      if (Number.isSafeInteger(limit)) dropThinkLimit = limit;
+      else skipped ??= INVALID_EDITS;
       continue;
     }
     // An ambiguous prefix invalidates the script, including its summary.
@@ -89,7 +90,7 @@ export function parseScript(
       skipped ??= EXTRA_RANGE_HASH.test(line) ? "Write ranges as #A~B, with no # before the second number." : INVALID_EDITS;
       continue;
     }
-    const op = match[1] as Instruction["op"];
+    const op = match[1];
     const from = Number(match[2]);
     const to = match[3] === undefined ? from : Number(match[3]);
     if (from < start || from > to || to >= rows.length ||
@@ -97,22 +98,24 @@ export function parseScript(
       skipped ??= INVALID_EDITS;
       continue;
     }
-    const limit = match[5] === undefined ? undefined : Number(match[5]);
-    if ((op !== "truncate" && (match[4] !== undefined || limit !== undefined)) ||
-        (limit !== undefined && !Number.isSafeInteger(limit))) {
-      skipped ??= INVALID_EDITS;
-      continue;
-    }
-    let text: string | undefined;
-    if (match[4] !== undefined) {
+    const quoted = match[4];
+    const digits = match[5];
+    if (op === "keep" || op === "drop") {
+      if (quoted === undefined && digits === undefined) candidates.push({ op, from, to });
+      else skipped ??= INVALID_EDITS;
+    } else if (quoted !== undefined) {
       try {
-        text = JSON.parse(match[4]) as string;
+        candidates.push({ op: "replace", from, to, text: JSON.parse(quoted) as string, range: match[3] !== undefined });
       } catch {
         skipped ??= INVALID_EDITS;
-        continue;
       }
+    } else if (digits !== undefined) {
+      const limit = Number(digits);
+      if (Number.isSafeInteger(limit)) candidates.push({ op: "truncate", from, to, limit });
+      else skipped ??= INVALID_EDITS;
+    } else {
+      skipped ??= INVALID_EDITS;
     }
-    candidates.push({ op, from, to, range: match[3] !== undefined, text, limit });
   }
 
   // All instructions in an overlapping cluster fall back to keep.

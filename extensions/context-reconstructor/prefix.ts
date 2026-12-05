@@ -1,7 +1,4 @@
-/** Shared limits for truncation and UTF-8 clipping for history previews and stubs. */
-
-export const DEFAULT_PREFIX_BYTES = 128;
-export const DEFAULT_THINK_TOKENS = 128;
+/** Clip history previews and stubs at UTF-8 character boundaries. */
 
 export function utf8Prefix(text: string, limit: number): string {
   let end = 0;
