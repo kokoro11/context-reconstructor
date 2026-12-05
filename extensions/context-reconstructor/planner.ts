@@ -18,7 +18,7 @@ const TOOL = {
   parameters: Type.Object({ script: Type.String() }),
 };
 
-type PlanResponse = { response: AssistantMessage } & ({ script: string } | { reason: string });
+type PlanResponse = { response: AssistantMessage } & ({ script: string } | { reason: string; reply?: string });
 
 function compressionHint(rows: readonly Row[], characterBudget: number): string | undefined {
   const heads: string[] = [];
@@ -54,22 +54,25 @@ export async function requestScript(
   rows: readonly Row[],
   signal: AbortSignal,
   instructions: string,
+  onRequest?: (input: string) => void,
 ): Promise<PlanResponse> {
   const maxTokens = Math.min(4096, model.maxTokens, Math.floor(model.contextWindow / 4));
   const prefix = instructions ? `User focus: ${JSON.stringify(instructions)}\n\nCompression Hint:\n` : "Compression Hint:\n";
   const hint = compressionHint(rows, (model.contextWindow - maxTokens) * 2 - GUIDE.length - prefix.length - 512);
   if (maxTokens < 1 || hint === undefined) throw new Error("The history index exceeds the model's context window.");
+  const input = prefix + hint;
+  onRequest?.(input);
   const response = await ctx.modelRegistry.streamSimple(model, {
     systemPrompt: GUIDE,
-    messages: [{ role: "user", content: prefix + hint, timestamp: Date.now() }],
+    messages: [{ role: "user", content: input, timestamp: Date.now() }],
     tools: [TOOL],
   }, { signal, maxTokens, cacheRetention: "none", sessionId: uuidv7() }).result();
   signal.throwIfAborted();
 
   if (response.stopReason === "error") throw new Error(response.errorMessage ?? "The model could not plan reconstruction.");
-  if (response.stopReason === "length") return { response, reason: "The model reached its output limit before finishing the Edit-Script." };
+  if (response.stopReason === "length") return { response, reason: "The model reached its output limit before finishing the edit plan." };
   if (response.stopReason !== "toolUse" && response.stopReason !== "stop") {
-    return { response, reason: "The model did not finish the Edit-Script." };
+    return { response, reason: "The model did not finish the edit plan." };
   }
   const calls = response.content.filter((block) => block.type === "toolCall");
   if (calls.length) {
@@ -85,5 +88,7 @@ export async function requestScript(
     if (block.type === "text") text += block.text;
   }
   const script = extractTextScript(text);
-  return script === undefined ? { response, reason: "The model did not return an Edit-Script." } : { response, script };
+  return script === undefined
+    ? { response, reason: "The model did not return an edit plan.", reply: text.trim() ? text : undefined }
+    : { response, script };
 }

@@ -14,6 +14,8 @@ export interface RecordData {
   version: 1;
   edits: [key: string, edit: Edit][];
   summary?: string;
+  /** The model's proposal, shown in chat and never replayed as context. */
+  script?: string;
 }
 
 export interface Row {

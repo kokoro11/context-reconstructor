@@ -11,6 +11,7 @@ export interface Instruction {
 interface Script {
   instructions: Instruction[];
   summary?: string;
+  skipped: boolean;
 }
 
 const START = /^start[ \t]+#(\d+)$/;
@@ -29,9 +30,9 @@ export function parseScript(source: string, rows: readonly { protected: boolean 
   const lines = source.split(/\r?\n/);
   const first = lines.findIndex((line) => line.trim() !== "");
   const startMatch = first === -1 ? null : START.exec(lines[first].trim());
-  if (!startMatch) return { instructions: [] };
+  if (!startMatch) return { instructions: [], skipped: true };
   const start = Number(startMatch[1]);
-  if (!Number.isSafeInteger(start) || start > rows.length) return { instructions: [] };
+  if (!Number.isSafeInteger(start) || start > rows.length) return { instructions: [], skipped: true };
 
   const protectedCount = new Uint32Array(rows.length + 1);
   for (let i = 0; i < rows.length; i++) {
@@ -40,28 +41,41 @@ export function parseScript(source: string, rows: readonly { protected: boolean 
 
   const candidates: Instruction[] = [];
   let summary: string | undefined;
+  let skipped = false;
   for (let i = first + 1; i < lines.length; i++) {
     const line = lines[i].trim();
+    if (!line) continue;
     if (line === "summary>") {
       const body = lines.slice(i + 1).join("\n");
       if (start < rows.length && body.trim()) summary = body;
+      else skipped = true;
       break;
     }
     // An ambiguous prefix invalidates the script, including its summary.
-    if (/^start\b/.test(line)) return { instructions: [] };
+    if (/^start\b/.test(line)) return { instructions: [], skipped: true };
     const match = EDIT.exec(line);
-    if (!match) continue;
+    if (!match) {
+      skipped = true;
+      continue;
+    }
     const op = match[1] as Instruction["op"];
     const from = Number(match[2]);
     const to = match[3] === undefined ? from : Number(match[3]);
-    if (from < start || from > to || to >= rows.length) continue;
-    if (op !== "keep" && protectedCount[to + 1] !== protectedCount[from]) continue;
+    if (from < start || from > to || to >= rows.length ||
+        (op !== "keep" && protectedCount[to + 1] !== protectedCount[from])) {
+      skipped = true;
+      continue;
+    }
     let text: string | undefined;
     if (match[4] !== undefined) {
-      if (op !== "truncate") continue;
+      if (op !== "truncate") {
+        skipped = true;
+        continue;
+      }
       try {
         text = JSON.parse(match[4]) as string;
       } catch {
+        skipped = true;
         continue;
       }
     }
@@ -78,8 +92,9 @@ export function parseScript(source: string, rows: readonly { protected: boolean 
     while (j < candidates.length && candidates[j].from <= end) {
       end = Math.max(end, candidates[j++].to);
     }
-    if (j === i + 1 && instruction.op !== "keep") instructions.push(instruction);
+    if (j > i + 1) skipped = true;
+    else if (instruction.op !== "keep") instructions.push(instruction);
     i = j;
   }
-  return { instructions, summary };
+  return { instructions, summary, skipped };
 }

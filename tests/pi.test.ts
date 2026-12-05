@@ -45,7 +45,7 @@ async function fixture(automatic: boolean, previous?: SessionManager) {
     if (entry.type !== "custom") return undefined;
     return session.extensionRunner.getEntryRenderer(entry.customType)?.(entry, {
       expanded, keyText: () => "ctrl+o", keyHint: (_key, description) => `ctrl+o ${description}`,
-    }, theme)?.render(100).join("\n").trim();
+    }, theme)?.render(132).map((line) => line.trim()).join("\n").trim();
   };
   const chat: string[] = [];
   session.subscribe((event) => {
@@ -133,7 +133,8 @@ test("manual edits survive restart, reindex summaries, and stay on the branch th
   try {
     const savedCard = manager.getBranch().find((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE)!;
     assert.doesNotMatch(renderEntry(savedCard) ?? "", /first summary/);
-    assert.match(renderEntry(savedCard, true) ?? "", /first summary/);
+    const expanded = renderEntry(savedCard, true) ?? "";
+    assert.ok(expanded.includes('start #2\ntruncate #2 "manual evidence"\nsummary>\nfirst summary'));
     const requests: TranscriptContext[] = [];
     faux.setResponses([
       (context) => { requests.push(context); return plan("start #3\ndrop #3"); },
@@ -157,22 +158,30 @@ test("manual edits survive restart, reindex summaries, and stay on the branch th
 });
 
 test("manual reconstruction shows progress and a result in chat for an Edit-Script returned as text", async () => {
-  const { session, faux, chat } = await fixture(false);
+  const { session, manager, faux, chat, renderEntry } = await fixture(false);
   try {
     let outgoing!: TranscriptContext;
     let chatDuringPlanning: string | undefined;
+    let expandedPlanning: string | undefined;
+    let modelInput: string | undefined;
     faux.setResponses([
-      fauxAssistantMessage(LONG_ANSWER),
-      () => {
+      fauxAssistantMessage("Evidence for the planner."),
+      (context) => {
         chatDuringPlanning = chat.at(-1);
+        expandedPlanning = renderEntry(manager.getLeafEntry()!, true);
+        modelInput = userText(context);
         return fauxAssistantMessage('```text\nstart #2\ntruncate #2 "short evidence"\n```');
       },
       (context) => { outgoing = context; return fauxAssistantMessage("continued"); },
     ]);
     await session.prompt("initial request");
     await session.prompt("/reconstruct");
-    assert.match(chatDuringPlanning ?? "", /\[reconstruct\].*Planning context reconstruction/);
+    assert.match(chatDuringPlanning ?? "", /\[reconstruct\].*ctrl\+o.*index/);
+    assert.ok(modelInput);
+    assert.match(modelInput, /Compression Hint:/);
+    assert.ok(expandedPlanning?.includes(modelInput));
     assert.match(chat.at(-1) ?? "", /\[reconstruct\].*1 entry edited/);
+    assert.match(renderEntry(manager.getLeafEntry()!, true) ?? "", /start #2\ntruncate #2 "short evidence"/);
     await session.prompt("continue");
     assert.equal(answerText(outgoing), "short evidence");
     assert.equal(userText(outgoing), "initial request\ncontinue");
@@ -182,13 +191,14 @@ test("manual reconstruction shows progress and a result in chat for an Edit-Scri
 });
 
 test("manual reconstruction explains in chat why it kept the context unchanged or failed", async () => {
-  const { session, faux, chat } = await fixture(false);
+  const { session, manager, faux, chat, renderEntry } = await fixture(false);
   try {
     let outgoing!: TranscriptContext;
     faux.setResponses([
       fauxAssistantMessage(LONG_ANSWER),
       fauxAssistantMessage("The opening evidence looks useful."),
       plan("start #2\nkeep #2"),
+      plan("start #0\ndrop #0"),
       fauxAssistantMessage("", { stopReason: "error", errorMessage: "Scripted provider failure." }),
       (context) => { outgoing = context; return fauxAssistantMessage("continued"); },
     ]);
@@ -196,9 +206,15 @@ test("manual reconstruction explains in chat why it kept the context unchanged o
     assert.match(chat.at(-1) ?? "", /no conversation entries to edit/i);
     await session.prompt("initial request");
     await session.prompt("/reconstruct");
-    assert.match(chat.at(-1) ?? "", /did not return an Edit-Script/);
+    assert.match(chat.at(-1) ?? "", /did not return an edit plan/i);
+    assert.match(renderEntry(manager.getLeafEntry()!, true) ?? "", /The opening evidence looks useful/);
     await session.prompt("/reconstruct");
-    assert.match(chat.at(-1) ?? "", /no applicable edits/i);
+    assert.match(chat.at(-1) ?? "", /model chose to keep/i);
+    assert.match(chat.at(-1) ?? "", /ctrl\+o.*edit plan/i);
+    assert.match(renderEntry(manager.getLeafEntry()!, true) ?? "", /start #2\nkeep #2/);
+    await session.prompt("/reconstruct");
+    assert.match(chat.at(-1) ?? "", /skipped/i);
+    assert.match(renderEntry(manager.getLeafEntry()!, true) ?? "", /start #0\ndrop #0/);
     await session.prompt("/reconstruct");
     assert.match(chat.at(-1) ?? "", /Reconstruction failed: Scripted provider failure/);
     await session.prompt("continue");

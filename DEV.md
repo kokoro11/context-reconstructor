@@ -8,7 +8,7 @@ The entry point replaces native compaction by cancelling `session_before_compact
 
 `history.ts` verifies that the request still matches the branch projection before applying positional edits. Stable session entry and content block IDs bind the script to this history. The branch stores a sparse, versioned `custom` record of resolved edits per reconstruction. Replaying edits by ID avoids renumbering old records when earlier rows disappear; the position of each custom record anchors its optional tail summary. An isolated model request means the hint and tool call never enter the agent transcript. Billed usage is recorded separately.
 
-`transcript.ts` displays edit records and notices as Pi chat cards. Notice entries are skipped when checking whether the history changed during planning, and Pi keeps them out of model requests.
+`transcript.ts` displays edit records and notices as Pi chat cards. A manual run's progress card stores the exact indexed input, and its result card shows the model's proposal. Only resolved edits are replayed. Notice entries are skipped when checking whether the history changed during planning, and Pi keeps them out of model requests.
 
 Pi represents several indexed rows in one assistant message. `renderHistory` reuses unchanged messages and blocks and rebuilds only affected messages. Edited thinking and tool calls become historical text; results keep the native envelope when their original call remains. Tool batches and overlapping atomic ranges are validated together so the provider never needs a fabricated result to compensate for an edit. The provider still controls its own message encoding and cache policy.
 

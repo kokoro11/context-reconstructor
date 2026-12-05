@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { indexHistory, RECORD_TYPE, renderHistory } from "../extensions/context-reconstructor/history.ts";
+import { indexHistory, RECORD_TYPE, renderHistory, type Row } from "../extensions/context-reconstructor/history.ts";
 import { resolvePlan } from "../extensions/context-reconstructor/plan.ts";
 
 function history() {
@@ -23,6 +23,12 @@ function history() {
   return session;
 }
 
+function resolveEdits(script: string, rows: readonly Row[]) {
+  const result = resolvePlan(script, rows);
+  if ("reason" in result) assert.fail(result.reason);
+  return result.record;
+}
+
 test("replays prefix, paired stubs, JSON replacements, and a multiline tail summary", () => {
   const session = history();
   const { messages } = session.buildSessionProjection();
@@ -34,7 +40,7 @@ test("replays prefix, paired stubs, JSON replacements, and a multiline tail summ
     "start #3", "drop #1~2", "truncate #3~4", 'truncate #5 "answer \\"ok\\"\\nnext"',
     "keep #6", "summary>", "first line", "second line",
   ].join("\n");
-  session.appendCustomEntry(RECORD_TYPE, resolvePlan(script, rows));
+  session.appendCustomEntry(RECORD_TYPE, resolveEdits(script, rows));
   const updated = indexHistory(session.buildSessionProjection())!;
   const rendered = renderHistory(updated);
   assert.equal(rendered[0], messages[0]);
@@ -56,7 +62,7 @@ test("range replacements occupy the first slot, and prior summaries can be chang
   const session = history();
   const original = session.getLeafId()!;
   const apply = (script: string) => {
-    session.appendCustomEntry(RECORD_TYPE, resolvePlan(script, indexHistory(session.buildSessionProjection())!));
+    session.appendCustomEntry(RECORD_TYPE, resolveEdits(script, indexHistory(session.buildSessionProjection())!));
     return indexHistory(session.buildSessionProjection())!;
   };
   const first = apply('start #2\ntruncate #2~4 "tool work"\nsummary>\nold tail');
@@ -78,22 +84,22 @@ test("malformed, conflicting, protected, and out-of-range directives keep their 
     "start #0", "drop #0~1", 'truncate #1 "bad\\q"', "drop #3~2", "drop #5", "keep #5~6",
     "drop #6~7", "drop #99999999999999999999", "not a command", "drop #2",
   ].join("\r\n");
-  const plan = resolvePlan(script, rows);
+  const plan = resolveEdits(script, rows);
   assert.deepEqual(plan.edits, [[rows[2].key, null]]);
   const rendered = renderHistory(rows, new Map(plan.edits));
   assert.equal(rendered[0], rows[0].message);
   assert.equal(rendered.at(-1), rows[7].message);
-  assert.deepEqual(resolvePlan("start #1\ndrop #1\nstart #2\nsummary>\nignore", rows).edits, []);
-  assert.equal(resolvePlan("drop #1\nsummary>\nignore", rows).summary, undefined);
+  assert.ok("reason" in resolvePlan("start #1\ndrop #1\nstart #2\nsummary>\nignore", rows));
+  assert.ok("reason" in resolvePlan("drop #1\nsummary>\nignore", rows));
 });
 
 test("invalid tool edits preserve both sides without discarding unrelated edits", () => {
   const rows = indexHistory(history().buildSessionProjection())!;
   for (const invalid of ["drop #3", "drop #4", 'truncate #4~4 "separate summary"']) {
-    const plan = resolvePlan(`start #2\n${invalid}\ndrop #5`, rows);
+    const plan = resolveEdits(`start #2\n${invalid}\ndrop #5`, rows);
     assert.deepEqual(plan.edits, [[rows[5].key, null]]);
   }
-  const plan = resolvePlan('start #3\ntruncate #4 "shorter result"', rows);
+  const plan = resolveEdits('start #3\ntruncate #4 "shorter result"', rows);
   const result = renderHistory(rows, new Map(plan.edits))[3];
   assert.equal(result.role, "toolResult");
   assert.equal(result.toolCallId, "call");
@@ -113,8 +119,10 @@ test("a detached parallel result cannot interrupt the remaining native exchange"
     });
   }
   const rows = indexHistory(session.buildSessionProjection())!;
-  assert.deepEqual(resolvePlan("start #2\ntruncate #2\ntruncate #4", rows).edits, []);
-  const drop = resolvePlan("start #2\ndrop #2\ndrop #4", rows);
+  const blocked = resolvePlan("start #2\ntruncate #2\ntruncate #4", rows);
+  assert.ok("reason" in blocked);
+  assert.match(blocked.reason, /tool exchange/);
+  const drop = resolveEdits("start #2\ndrop #2\ndrop #4", rows);
   const result = renderHistory(rows, new Map(drop.edits));
   assert.deepEqual(result.slice(1), [
     { ...rows[3].message, content: [rows[3].block] }, rows[5].message,

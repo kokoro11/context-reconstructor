@@ -82,9 +82,12 @@ function toolSpans(rows: readonly Row[], edits: ReadonlyMap<string, Edit>): Span
   return spans;
 }
 
-export function resolvePlan(source: string, rows: readonly Row[]): RecordData {
-  const { instructions, summary } = parseScript(source, rows);
+export function resolvePlan(
+  source: string, rows: readonly Row[],
+): { record: RecordData } | { reason: string } {
+  const { instructions, summary, skipped } = parseScript(source, rows);
   const edits = new Map<string, Edit>();
+  let reverted = false;
   for (const { op, from, to, range, text } of instructions) {
     for (let i = from; i <= to; i++) {
       const row = rows[i];
@@ -112,8 +115,13 @@ export function resolvePlan(source: string, rows: readonly Row[]): RecordData {
         to = Math.max(to, spans[i].to);
         if (spans[i++].invalid) invalid = true;
       }
-      if (invalid) for (let j = from; j <= to; j++) edits.delete(rows[j].key);
+      if (invalid) {
+        for (let j = from; j <= to; j++) if (edits.delete(rows[j].key)) reverted = true;
+      }
     }
   }
-  return { version: 1, edits: [...edits], summary };
+  if (edits.size || summary) return { record: { version: 1, edits: [...edits], summary } };
+  if (reverted) return { reason: "Skipped changes that would break a tool exchange." };
+  if (skipped) return { reason: "Skipped invalid, conflicting, or protected edits." };
+  return { reason: "The model chose to keep all entries." };
 }
