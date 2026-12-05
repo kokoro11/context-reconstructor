@@ -80,14 +80,22 @@ function plan(script: string) {
   return fauxAssistantMessage(fauxToolCall("reconstruct", { script }));
 }
 
-test("auto threshold injects the hint and sends the edited history in the same request", async () => {
+test("automatic reconstruction replaces a rejected draft before sending the edited history", async () => {
   const { session, faux, manager, errors, chat } = await fixture(true);
   try {
     const requests: TranscriptContext[] = [];
     const longAnswer = "large evidence " + "🦉".repeat(5000);
     faux.setResponses([
       (context) => { requests.push(context); return fauxAssistantMessage(longAnswer); },
-      (context) => { requests.push(context); return plan('start #2\ntruncate #2 "short evidence"\nsummary>\nimportant fact'); },
+      (context) => {
+        requests.push(context);
+        return plan('start #2\ntruncate #2 "discarded evidence"\nsummary>\n<<<fail_current_reconstruct>>>');
+      },
+      (context) => {
+        requests.push(context);
+        assert.equal(manager.getBranch().some((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE), false);
+        return plan('start #2\ntruncate #2 "short evidence"\nsummary>\nimportant fact');
+      },
       (context) => { requests.push(context); return fauxAssistantMessage("finished"); },
     ]);
     await session.prompt("original request");
@@ -101,11 +109,16 @@ test("auto threshold injects the hint and sends the edited history in the same r
     assert.equal(JSON.parse(preview), "large evidence " + "🦉".repeat(28) + "...");
     assert.match(hint, /#3 USER \[protected\]/);
     assert.deepEqual(requests[1].messages[0].role, "system");
-    assert.deepEqual(requests[2].messages.slice(0, 2), requests[0].messages.slice(0, 2));
-    assert.equal(answerText(requests[2]), "short evidence");
-    assert.match(userText(requests[2]), /new prompt\n\[Context summary\]\nimportant fact/);
-    assert.equal(requests[2].messages.some((m) => m.role === "assistant" && m.stopReason === "toolUse"), false);
+    const rewrite = userText(requests[2]);
+    assert.match(rewrite, /write a new edit-script from scratch/i);
+    assert.ok(rewrite.endsWith(hint));
+    assert.doesNotMatch(rewrite, /discarded evidence/);
+    assert.deepEqual(requests[3].messages.slice(0, 2), requests[0].messages.slice(0, 2));
+    assert.equal(answerText(requests[3]), "short evidence");
+    assert.match(userText(requests[3]), /new prompt\n\[Context summary\]\nimportant fact/);
+    assert.equal(requests[3].messages.some((m) => m.role === "assistant" && m.stopReason === "toolUse"), false);
     assert.equal(manager.getBranch().some((entry) => entry.type === "compaction"), false);
+    assert.ok(chat.some((line) => /asking for a new plan/i.test(line)));
     assert.match(chat.at(-1) ?? "", /\[reconstruct\].*1 entry edited/);
     assert.deepEqual(errors, []);
   } finally {
@@ -273,6 +286,36 @@ test("keeps the original history when the format correction still has no start l
     assert.equal(manager.getBranch().some((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE), false);
     await session.prompt("continue");
     assert.equal(answerText(outgoing), LONG_ANSWER);
+  } finally {
+    session.dispose();
+  }
+});
+
+test("a standalone rejection marker requests one fresh draft and a second rejection leaves history untouched", async () => {
+  const { session, faux, manager, chat, errors } = await fixture(false);
+  const marker = "<<<fail_current_reconstruct>>>";
+  try {
+    let outgoing!: TranscriptContext;
+    faux.setResponses([
+      fauxAssistantMessage(LONG_ANSWER),
+      plan("drop #2"),
+      fauxAssistantMessage(marker),
+      (context) => {
+        const input = userText(context);
+        assert.match(input, /write a new edit-script from scratch/i);
+        assert.match(input, /User focus: "keep the evidence"/);
+        assert.match(input, /#2 ASSISTANT/);
+        return fauxAssistantMessage(`\`\`\`text\nstart #2\ndrop #2\nsummary>\n${marker}\n\`\`\``);
+      },
+      (context) => { outgoing = context; return fauxAssistantMessage("continued"); },
+    ]);
+    await session.prompt("initial request");
+    await session.prompt("/reconstruct keep the evidence");
+    assert.match(chat.at(-1) ?? "", /Reconstruction failed: The model flagged this edit plan/);
+    assert.equal(manager.getBranch().some((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE), false);
+    await session.prompt("continue");
+    assert.equal(answerText(outgoing), LONG_ANSWER);
+    assert.deepEqual(errors, []);
   } finally {
     session.dispose();
   }

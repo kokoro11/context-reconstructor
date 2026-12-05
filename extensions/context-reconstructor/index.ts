@@ -98,13 +98,14 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     active = controller;
     const signal = ctx.signal ? AbortSignal.any([ctx.signal, controller.signal]) : controller.signal;
     try {
-      let correction: { script: string; reason: string } | undefined;
+      let corrected = false;
+      let rewritten = false;
+      let plan = await requestScript(ctx, model, rows, signal, instructions, {
+        onRequest: limit === undefined
+          ? (text) => notice("Asking the model for an edit plan…", "info", { kind: "index", text })
+          : undefined,
+      });
       for (;;) {
-        const plan = correction
-          ? await requestCorrection(ctx, model, signal, correction.reason, correction.script)
-          : await requestScript(ctx, model, rows, signal, instructions, limit === undefined
-            ? (text) => notice("Asking the model for an edit plan…", "info", { kind: "index", text })
-            : undefined);
         signal.throwIfAborted();
         if (historyTip(ctx.sessionManager) !== tip || ctx.model !== model) {
           return { status: "cancelled", reason: "The conversation or model changed during planning. Run /reconstruct again." };
@@ -116,11 +117,22 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
         }
         const resolved = resolvePlan(plan.script, rows);
         if ("reason" in resolved) {
-          const detail = { kind: "script" as const, text: plan.script };
-          if (!resolved.repair || correction) return { status: "unchanged", reason: resolved.reason, detail };
-          correction = { script: plan.script, reason: resolved.reason };
-          if (limit === undefined) notice(`${resolved.reason} Asking for a corrected plan…`, "warning", detail);
-          continue;
+          const detail: CardDetail = { kind: "script", text: plan.script };
+          const { reason, retry } = resolved;
+          if (retry === "format" && !corrected) {
+            corrected = true;
+            if (limit === undefined) notice(`${reason} Asking for a corrected plan…`, "warning", detail);
+            plan = await requestCorrection(ctx, model, signal, reason, plan.script);
+            continue;
+          }
+          if (retry === "rewrite") {
+            if (rewritten) return { status: "failed", reason, detail };
+            rewritten = true;
+            notice(`${reason} Asking for a new plan…`, "warning", detail);
+            plan = await requestScript(ctx, model, rows, signal, instructions, { retryReason: reason });
+            continue;
+          }
+          return { status: "unchanged", reason, detail };
         }
         const { record } = resolved;
         if (limit !== undefined && contextTokens(renderHistory(rows, new Map(record.edits), record.summary)) >= limit) {
@@ -172,7 +184,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
       const rows = indexHistory(ctx.sessionManager.buildSessionProjection());
       const result = await reconstruct(rows, ctx, args.trim());
       if (shuttingDown || result.status === "applied") return;
-      if (result.status === "failed") notice(`Reconstruction failed: ${result.reason}`, "error");
+      if (result.status === "failed") notice(`Reconstruction failed: ${result.reason}`, "error", result.detail);
       else notice(`Context unchanged: ${result.reason}`, "info", result.detail);
     },
   });
@@ -196,7 +208,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
       const currentUser = rows.findLast((row) => row.role === "USER");
       if (currentUser) currentUser.protected = true;
       const result = await reconstruct(rows, ctx, "", estimate);
-      if (result.status === "failed" && !shuttingDown) notice(`Reconstruction failed: ${result.reason}`, "error");
+      if (result.status === "failed" && !shuttingDown) notice(`Reconstruction failed: ${result.reason}`, "error", result.detail);
       if (result.status === "applied") {
         const updated = indexHistory(ctx.sessionManager.buildSessionProjection(), event.messages);
         if (updated) {

@@ -10,21 +10,31 @@ export interface Instruction {
 }
 
 interface Script {
+  start: number;
   instructions: Instruction[];
+  dropAllThink: boolean;
   summary?: string;
   skipped?: string;
 }
 
+export interface PlanRejection {
+  reason: string;
+  retry?: "format" | "rewrite";
+}
+
+export const REJECT_MARKER = "<<<fail_current_reconstruct>>>";
+
 const INVALID_EDITS = "Skipped invalid, conflicting, or protected edits.";
 const START = /^start[ \t]+#(\d+)$/;
 const EDIT = /^(keep|truncate|drop)[ \t]+#(\d+)(?:~(\d+))?(?:[ \t]+(?:("(?:[^"\\]|\\.)*")|(\d+)))?$/;
-const SCRIPT_OPENING = /^(?:(?:start|keep|truncate|drop)[ \t]+#\d+|summary>$)/;
+const SCRIPT_OPENING = /^(?:(?:start|keep|truncate|drop)[ \t]+#\d+|(?:summary>|drop_all_think)$)/;
 const EXTRA_RANGE_HASH = /^(?:keep|truncate|drop)[ \t]+#\d+~#\d+/;
 
 export function extractTextScript(text: string): string | undefined {
   const payload = text.trimStart();
   const fenced = /^```[\w-]*[ \t]*\r?\n([\s\S]*?)\r?\n```$/.exec(payload.trimEnd());
   const script = (fenced?.[1] ?? payload).trimStart();
+  if (script.includes(REJECT_MARKER)) return script;
   const newline = script.indexOf("\n");
   const firstLine = newline === -1 ? script : script.slice(0, newline);
   return SCRIPT_OPENING.test(firstLine.trimEnd()) ? script : undefined;
@@ -32,11 +42,13 @@ export function extractTextScript(text: string): string | undefined {
 
 export function parseScript(
   source: string, rows: readonly { protected: boolean }[],
-): Script | { reason: string; repair?: true } {
+): Script | PlanRejection {
+  // Reject the whole draft, even when the marker is in quoted text or a summary.
+  if (source.includes(REJECT_MARKER)) return { reason: "The model flagged this edit plan for rejection.", retry: "rewrite" };
   const lines = source.split(/\r?\n/);
   const first = lines.findIndex((line) => line.trim() !== "");
   const startMatch = first === -1 ? null : START.exec(lines[first].trim());
-  if (!startMatch) return { reason: "The first line must be start #N.", repair: true };
+  if (!startMatch) return { reason: "The first line must be start #N.", retry: "format" };
   const start = Number(startMatch[1]);
   if (!Number.isSafeInteger(start) || start > rows.length) {
     return { reason: `The start line must use an index from #0 to #${rows.length}.` };
@@ -48,6 +60,7 @@ export function parseScript(
   }
 
   const candidates: Instruction[] = [];
+  let dropAllThink = false;
   let summary: string | undefined;
   let skipped: string | undefined;
   for (let i = first + 1; i < lines.length; i++) {
@@ -58,6 +71,10 @@ export function parseScript(
       if (start < rows.length && body.trim()) summary = body;
       else skipped ??= INVALID_EDITS;
       break;
+    }
+    if (line === "drop_all_think") {
+      dropAllThink = true;
+      continue;
     }
     // An ambiguous prefix invalidates the script, including its summary.
     if (/^start\b/.test(line)) return { reason: "The edit plan must have exactly one start line." };
@@ -106,5 +123,5 @@ export function parseScript(
     else if (instruction.op !== "keep") instructions.push(instruction);
     i = j;
   }
-  return { instructions, summary, skipped };
+  return { start, instructions, dropAllThink, summary, skipped };
 }

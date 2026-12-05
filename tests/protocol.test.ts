@@ -98,6 +98,68 @@ test("range replacements occupy the first slot, and prior summaries can be chang
   assert.equal(indexHistory(session.buildSessionProjection())?.some((row) => row.role === "SUMMARY"), false);
 });
 
+test("drop_all_think removes thinking across the history while preserving the prefix and tool exchange", () => {
+  const session = history();
+  session.appendMessage(fauxAssistantMessage([fauxThinking("more thoughts"), fauxText("second answer")]));
+  session.appendMessage(fauxAssistantMessage([fauxThinking("thoughts without an answer")]));
+  const projection = session.buildSessionProjection();
+  const rows = indexHistory(projection);
+  const tooLate = resolvePlan("start #3\ndrop_all_think", rows);
+  assert.ok("reason" in tooLate);
+  assert.equal(tooLate.retry, "rewrite");
+  assert.match(tooLate.reason, /at or before #2/);
+
+  const plan = resolveEdits('start #2\nkeep #2\ntruncate #7 "short thoughts"\ndrop_all_think', rows);
+  session.appendCustomEntry(RECORD_TYPE, plan);
+  const updated = indexHistory(session.buildSessionProjection());
+  assert.deepEqual(updated.map((row) => row.role), [
+    "SYSTEM", "USER", "TOOLCALL", "TOOLRESULT", "ASSISTANT", "USER", "ASSISTANT",
+  ]);
+  assert.deepEqual(renderHistory(updated), [
+    ...projection.messages.slice(0, 2),
+    { ...rows[3].message, content: [rows[3].block] },
+    ...projection.messages.slice(3, 6),
+    { ...rows[8].message, content: [rows[8].block] },
+  ]);
+  assert.deepEqual(session.buildSessionProjection().messages, projection.messages);
+});
+
+test("drop_all_think requests a new plan when signed thinking is tied to a native tool exchange", () => {
+  const session = SessionManager.inMemory(process.cwd());
+  session.appendMessage({ role: "user", timestamp: 1, content: "invoke the tool" });
+  session.appendMessage(fauxAssistantMessage([
+    { ...fauxThinking("signed thoughts"), thinkingSignature: "signature" },
+    fauxToolCall("example", {}, { id: "signed-call" }),
+  ]));
+  session.appendMessage({
+    role: "toolResult", toolCallId: "signed-call", toolName: "example", isError: false, timestamp: 3,
+    content: [{ type: "text", text: "result" }],
+  });
+  const rows = indexHistory(session.buildSessionProjection());
+  const unsafe = resolvePlan("start #2\ndrop_all_think", rows);
+  assert.ok("reason" in unsafe);
+  assert.equal(unsafe.retry, "rewrite");
+  assert.match(unsafe.reason, /tool exchange/);
+
+  const plan = resolveEdits("start #2\ndrop_all_think\ndrop #3~4", rows);
+  assert.deepEqual(renderHistory(rows, new Map(plan.edits)), [rows[1].message]);
+});
+
+test("the rejection marker discards the entire draft wherever it occurs", () => {
+  const rows = indexHistory(history().buildSessionProjection());
+  const marker = "<<<fail_current_reconstruct>>>";
+  for (const script of [
+    `${marker}\nstart #2\ndrop #5`,
+    `start #2\ndrop #5\nnot an instruction: ${marker}`,
+    `start #2\ndrop #5\ntruncate #6 "prefix ${marker} suffix"`,
+    `start #2\ndrop #5\nsummary>\nfirst line\nprefix ${marker} suffix`,
+  ]) {
+    const result = resolvePlan(script, rows);
+    assert.ok("reason" in result, script);
+    assert.equal(result.retry, "rewrite");
+  }
+});
+
 test("malformed, conflicting, protected, and out-of-range directives keep their entries", () => {
   const session = history();
   session.appendMessage({ role: "system", timestamp: 7, content: "updated tool instructions" });
@@ -116,7 +178,7 @@ test("malformed, conflicting, protected, and out-of-range directives keep their 
   const badRange = resolvePlan("start #5\ndrop #5~#6", rows);
   assert.ok("reason" in badRange);
   assert.match(badRange.reason, /#A~B/);
-  assert.equal(badRange.repair, undefined);
+  assert.equal(badRange.retry, undefined);
   for (const op of ["truncate #5 -1", "truncate #5 1.5", "truncate #5 9007199254740992", "drop #5 10"]) {
     assert.ok("reason" in resolvePlan(`start #5\n${op}`, rows), op);
   }

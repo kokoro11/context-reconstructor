@@ -34,6 +34,8 @@ The next step is to test the resumed session.
 
 - `start` preserves every earlier entry exactly, giving the provider a stable prefix for prompt caching.
 - `keep` retains the original entry. `truncate` retains the first 128 UTF-8 bytes of each entry by default. Append a nonnegative integer to set the byte limit per entry. The truncation marker is separate from that limit. Quoted text replaces one entry or turns a whole range into one summary. `drop` removes the selected entries.
+- `drop_all_think` goes on its own line and removes every unprotected `THINK` entry, including ones individually marked `keep` or `truncate`. Set `start` at or before the first unprotected `THINK`.
 - `summary>` appends a multiline summary. Previous summaries appear in the next index and can be edited again.
+- `<<<fail_current_reconstruct>>>` anywhere in the script, including in a replacement or summary, rejects the entire draft. The model gets one fresh attempt with the history index. If it rejects the new draft, the context stays as it was.
 
 If the model omits a valid `start` line, the extension asks for a corrected plan once. Protected entries, unmentioned entries, and invalid edits stay intact. Tool edits that would leave an invalid call/result exchange also stay intact. Automatic reconstruction protects the latest user message and applies only edits that reduce the estimated context size.

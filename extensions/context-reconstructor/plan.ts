@@ -2,9 +2,13 @@
 
 import { rowHead, type Edit, type RecordData, type Row } from "./history.ts";
 import { DEFAULT_PREFIX_BYTES, utf8Prefix } from "./prefix.ts";
-import { parseScript } from "./script.ts";
+import { parseScript, type PlanRejection } from "./script.ts";
 
 const MARKER = "...[TRUNCATED]";
+
+function isMutableThink(row: Row): boolean {
+  return row.role === "THINK" && !row.protected;
+}
 
 function stub(row: Row, bytes: number): string {
   const previous = row.edit?.text;
@@ -85,10 +89,14 @@ function toolSpans(rows: readonly Row[], edits: ReadonlyMap<string, Edit>): Span
 
 export function resolvePlan(
   source: string, rows: readonly Row[],
-): { record: RecordData } | { reason: string; repair?: true } {
+): { record: RecordData } | PlanRejection {
   const parsed = parseScript(source, rows);
   if ("reason" in parsed) return parsed;
-  const { instructions, summary, skipped } = parsed;
+  const { start, instructions, dropAllThink, summary, skipped } = parsed;
+  const firstThink = dropAllThink ? rows.findIndex(isMutableThink) : -1;
+  if (firstThink !== -1 && firstThink < start) {
+    return { reason: `To drop all THINK entries, place start at or before #${firstThink}.`, retry: "rewrite" };
+  }
   const edits = new Map<string, Edit>();
   let reverted = false;
   for (const { op, from, to, range, text, bytes } of instructions) {
@@ -102,6 +110,14 @@ export function resolvePlan(
           ? { text: replacement, summary: true }
           : { text: replacement });
       }
+    }
+  }
+
+  if (firstThink !== -1) {
+    for (let i = firstThink; i < rows.length; i++) {
+      const row = rows[i];
+      // Preserve explicit range summaries, which replace the THINK row with a SUMMARY.
+      if (isMutableThink(row) && !edits.get(row.key)?.summary) edits.set(row.key, null);
     }
   }
 
@@ -122,6 +138,12 @@ export function resolvePlan(
         for (let j = from; j <= to; j++) if (edits.delete(rows[j].key)) reverted = true;
       }
     }
+  }
+  if (firstThink !== -1 && reverted && rows.some((row) => isMutableThink(row) && !edits.has(row.key))) {
+    return {
+      reason: "Dropping all THINK entries would break a tool exchange. Omit drop_all_think or edit its calls and results together.",
+      retry: "rewrite",
+    };
   }
   if (edits.size || summary) return { record: { version: 1, edits: [...edits], summary } };
   if (reverted) return { reason: "Skipped changes that would break a tool exchange." };
