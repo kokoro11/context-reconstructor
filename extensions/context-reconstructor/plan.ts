@@ -3,7 +3,7 @@
 import { rowHead, rowTokens, type Edit, type RecordData, type Row } from "./history.ts";
 import { utf8Prefix } from "./prefix.ts";
 import { parseScript, type PlanRejection } from "./script.ts";
-import { toolSpans } from "./tool-spans.ts";
+import { planToolHistory } from "./tool-history.ts";
 
 const MARKER = "...[TRUNCATED]";
 
@@ -18,10 +18,6 @@ function stub(row: Row, bytes: number): string {
     ? previous.slice(0, Math.min(bytes + 1, previous.length - MARKER.length))
     : rowHead(row, bytes + 1);
   return utf8Prefix(source, bytes) + MARKER;
-}
-
-function rangeLabel(from: number, to: number): string {
-  return from === to ? `#${from}` : `#${from}~${to}`;
 }
 
 export function resolvePlan(
@@ -63,51 +59,11 @@ export function resolvePlan(
   }
   dropThinkingBefore(rows.length);
 
-  let detached: string[] | undefined;
-  let warning: string | undefined;
-  if (edits.size) {
-    // A range is atomic, even if it touches several tool batches. Roll back the
-    // connected group of ranges and batches when any exchange would be broken.
-    const spans = toolSpans(rows, edits, start);
-    for (const { op, from, to } of instructions) {
-      if (op !== "keep") spans.push({ from, to });
-    }
-    spans.sort((a, b) => a.from - b.from);
-    for (let i = 0; i < spans.length;) {
-      const first = i;
-      const { from } = spans[i];
-      let { to, issue } = spans[i++];
-      while (i < spans.length && spans[i].from <= to) {
-        const span = spans[i++];
-        to = Math.max(to, span.to);
-        issue ??= span.issue;
-      }
-      if (issue) {
-        for (let j = from; j <= to; j++) {
-          const row = rows[j];
-          if (dropThinkLimit !== undefined && edits.get(row.key) === null && exceedsThinkLimit(row, dropThinkLimit)) {
-            return {
-              reason: `drop_all_think would break a tool exchange: ${issue} Alternatively, keep the affected THINK block or raise the limit.`,
-              retry: "rewrite",
-            };
-          }
-          edits.delete(row.key);
-        }
-        const kept = `Kept ${rangeLabel(from, to)}: ${issue}`;
-        warning = warning ? `${warning}\n${kept}` : kept;
-      } else {
-        for (let j = first; j < i; j++) {
-          const indices = spans[j].detached;
-          if (indices) for (const index of indices) (detached ??= []).push(rows[index].key);
-        }
-      }
-    }
-  }
   if (edits.size || summary) {
-    if (skipped) warning = warning ? `${skipped}\n${warning}` : skipped;
-    return { record: { version: 1, edits: [...edits], summary, detached, warning } };
+    const toolHistory = edits.size ? planToolHistory(rows, edits, start) : {};
+    if ("reason" in toolHistory) return toolHistory;
+    return { record: { version: 1, edits: [...edits], summary, detached: toolHistory.detached, warning: skipped } };
   }
-  if (warning) return { reason: `Skipped changes that would break a tool exchange.\n${warning}`, retry: "rewrite" };
   if (skipped) return { reason: skipped, retry: "rewrite" };
   return { reason: "The model chose to keep all entries." };
 }

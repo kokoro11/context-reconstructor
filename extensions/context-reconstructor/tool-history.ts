@@ -1,23 +1,18 @@
 /** Keep surviving tool history in order and send only complete exchanges as native tools. */
 
 import type { Edit, Row } from "./history.ts";
+import type { PlanRejection } from "./script.ts";
 
-export interface Span {
-  from: number;
-  to: number;
-  issue?: string;
-  detached?: Set<number>;
-}
-
-export function toolSpans(rows: readonly Row[], edits: ReadonlyMap<string, Edit>, start: number): Span[] {
-  const spans: Span[] = [];
+export function planToolHistory(
+  rows: readonly Row[], edits: ReadonlyMap<string, Edit>, start: number,
+): { detached?: string[] } | PlanRejection {
+  let keys: string[] | undefined;
   for (let i = 0; i < rows.length;) {
     const assistant = rows[i].message;
     if (assistant.role !== "assistant") {
       i++;
       continue;
     }
-    const from = i;
     const calls = new Map<string, { index: number; result?: number }>();
     let changedSignedThinking = false;
     while (i < rows.length && rows[i].message === assistant) {
@@ -30,7 +25,6 @@ export function toolSpans(rows: readonly Row[], edits: ReadonlyMap<string, Edit>
     }
     if (!calls.size) continue;
 
-    let to = i - 1;
     while (i < rows.length) {
       const row = rows[i];
       if (row.role === "SYSTEM") {
@@ -41,7 +35,6 @@ export function toolSpans(rows: readonly Row[], edits: ReadonlyMap<string, Edit>
       const call = calls.get(row.message.toolCallId);
       if (call && !row.detached && row.role === "TOOLRESULT") {
         call.result = i;
-        to = i;
       }
       i++;
     }
@@ -86,16 +79,25 @@ export function toolSpans(rows: readonly Row[], edits: ReadonlyMap<string, Edit>
       }
     }
 
-    let issue: string | undefined;
-    if (detached) {
-      for (const index of detached) {
-        if (index < start || rows[index].protected) {
-          issue = `#${index} ${rows[index].role} would need to be sent as history. Set start at or before #${index} if it is editable.`;
-          break;
-        }
+    if (!detached) continue;
+    let earliest = start;
+    for (const index of detached) {
+      const row = rows[index];
+      if (row.protected) {
+        return {
+          reason: `This edit would change how protected #${index} ${row.role} is sent. Keep its tool exchange intact.`,
+          retry: "rewrite",
+        };
       }
+      earliest = Math.min(earliest, index);
+      (keys ??= []).push(row.key);
     }
-    spans.push({ from, to, issue, detached });
+    if (earliest < start) {
+      return {
+        reason: `#${earliest} ${rows[earliest].role} needs to be sent as history, but start #${start} preserves it unchanged. Set start at or before #${earliest}, or keep the tool exchange intact.`,
+        retry: "rewrite",
+      };
+    }
   }
-  return spans;
+  return { detached: keys };
 }

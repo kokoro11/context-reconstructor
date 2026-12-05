@@ -189,11 +189,6 @@ test("bulk removal of signed THINK preserves its tool exchange as ordinary histo
     content: [{ type: "text", text: "result" }],
   });
   const rows = indexHistory(session.buildSessionProjection());
-  const kept = resolveEdits("start #4\ndrop #4\nsummary>\nTool work remains.", rows);
-  assert.deepEqual(kept.edits, []);
-  assert.match(kept.warning ?? "", /Set start at or before #3/);
-  assert.equal(kept.summary, "Tool work remains.");
-
   const dropped = resolveEdits("start #2\ndrop #2~4", rows);
   assert.deepEqual(renderHistory(rows, new Map(dropped.edits)), [rows[1].message]);
 

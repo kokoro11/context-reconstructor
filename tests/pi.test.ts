@@ -179,6 +179,33 @@ test("dropping a tool call preserves the unlisted result as history", async () =
   }
 });
 
+test("retries a result deletion that would reformat a call before start", async () => {
+  const { session, manager, faux, chat } = await fixture(false);
+  try {
+    let outgoing!: TranscriptContext;
+    faux.setResponses([
+      fauxAssistantMessage(fauxToolCall("lookup", {}, { id: "lookup" })),
+      fauxAssistantMessage("The lookup finished."),
+      plan("start #3\ndrop #3\nsummary>\nDiscard this draft."),
+      (context) => {
+        assert.match(userText(context), /#2 TOOLCALL.*Set start at or before #2/);
+        assert.equal(manager.getBranch().some((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE), false);
+        return plan("start #2\ndrop #3");
+      },
+      (context) => { outgoing = context; return fauxAssistantMessage("continued"); },
+    ]);
+    await session.prompt("Look up the record.");
+    await session.prompt("/reconstruct");
+    assert.ok(chat.some((line) => /asking for a new plan/i.test(line)));
+    await session.prompt("Continue.");
+    assert.match(answerText(outgoing), /\[Tool call\] lookup \{\}/);
+    assert.equal(outgoing.messages.some((message) => message.role === "toolResult"), false);
+    assert.doesNotMatch(userText(outgoing), /Discard this draft/);
+  } finally {
+    session.dispose();
+  }
+});
+
 test("shows invalid tool arguments in chat and can apply a plan on the third attempt", async () => {
   const { session, manager, faux, chat, renderEntry } = await fixture(false);
   const malformed = { ...fauxToolCall("reconstruct", {}), argumentsError: 'Invalid JSON: {"input":' };
