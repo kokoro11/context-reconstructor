@@ -24,6 +24,7 @@ function card(
   headline: string,
   color: ThemeColor,
   detail?: CardDetail,
+  warning?: string,
 ): Box {
   const box = new Box(1, 1, (line) => theme.bg("customMessageBg", line));
   const view = detail && typeof detail.text === "string" && Object.hasOwn(DETAILS, detail.kind) ? DETAILS[detail.kind] : undefined;
@@ -31,6 +32,7 @@ function card(
   const label = theme.fg("customMessageLabel", "[reconstruct]");
   const title = theme.fg(color, plainText(headline));
   box.addChild(new Text(`${label} ${title}${hint ? ` (${hint})` : ""}`, 0, 0));
+  if (warning) box.addChild(new Text(theme.fg("warning", plainText(warning)), 0, 0));
   if (expanded && view && detail) {
     box.addChild(new Spacer(1));
     if ("label" in view) box.addChild(new Text(theme.fg("customMessageLabel", view.label), 0, 0));
@@ -92,7 +94,8 @@ export function registerTranscript(pi: ExtensionAPI) {
     const detail: CardDetail | undefined = typeof record.script === "string"
       ? { kind: "script", text: record.script }
       : record.summary ? { kind: "summary", text: record.summary } : undefined;
-    return card(options, theme, `Context reconstructed: ${parts.join(", ")}.`, "customMessageText", detail);
+    const status = record.warning ? "Context partially reconstructed" : "Context reconstructed";
+    return card(options, theme, `${status}: ${parts.join(", ")}.`, "customMessageText", detail, record.warning);
   });
 
   return (text: string, tone: Tone = "info", detail?: CardDetail): void => {

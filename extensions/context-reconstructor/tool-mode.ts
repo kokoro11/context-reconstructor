@@ -71,7 +71,10 @@ export function registerToolMode(pi: ExtensionAPI, save: (record: RecordData, sc
       }
       snapshot = undefined;
       save(resolved.record, script);
-      return result("Context reconstructed. Continue the user's task.");
+      const { warning } = resolved.record;
+      return result(warning
+        ? `Context partially reconstructed. ${warning}\nGet a fresh index before editing these entries again.`
+        : "Context reconstructed. Continue the user's task.");
     },
   });
 

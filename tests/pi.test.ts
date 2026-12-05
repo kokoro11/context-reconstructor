@@ -152,6 +152,41 @@ test("manual progress shows the complete model request and the result directly s
   }
 });
 
+test("reports a skipped drop range when it would leave an orphaned tool result", async () => {
+  const { session, faux, chat } = await fixture(false);
+  try {
+    let outgoing!: TranscriptContext;
+    faux.setResponses([
+      fauxAssistantMessage([fauxThinking("look up the record"), fauxToolCall("lookup", {}, { id: "lookup" })]),
+      fauxAssistantMessage("No result yet."),
+      fauxAssistantMessage("This note can be removed."),
+      () => plan("start #0\ndrop #1~3\ndrop #6~7\nsummary>\nCheck the record later."),
+      (context) => {
+        const hint = userText(context);
+        assert.match(hint, /^#3 TOOLCALL /m);
+        assert.match(hint, /^#4 TOOLRESULT /m);
+        assert.match(hint, /^#6 SUMMARY /m);
+        assert.doesNotMatch(hint, /This note can be removed/);
+        return plan("start #2\ndrop #2~4");
+      },
+      (context) => { outgoing = context; return fauxAssistantMessage("continued"); },
+    ]);
+    await session.prompt("Check the record.");
+    await session.prompt("Temporary note.");
+    await session.prompt("/reconstruct");
+    const partial = chat.at(-1) ?? "";
+    await session.prompt("/reconstruct");
+    await session.prompt("Continue.");
+    assert.match(partial, /Context partially reconstructed: 2 entries edited, 1 summary written/i);
+    assert.match(partial, /Kept #1~4:.*#3 TOOLCALL.*#4 TOOLRESULT/);
+    assert.doesNotMatch(userText(outgoing), /Temporary note/);
+    assert.match(userText(outgoing), /Check the record later\./);
+    assert.equal(outgoing.messages.some((message) => message.role === "toolResult"), false);
+  } finally {
+    session.dispose();
+  }
+});
+
 test("shows invalid tool arguments in chat and can apply a plan on the third attempt", async () => {
   const { session, manager, faux, chat, renderEntry } = await fixture(false);
   const malformed = { ...fauxToolCall("reconstruct", {}), argumentsError: 'Invalid JSON: {"input":' };

@@ -17,6 +17,8 @@ export interface RecordData {
   summary?: string;
   /** The model's proposal, shown in chat and never replayed as context. */
   script?: string;
+  /** Explains tool exchange ranges preserved while applying the rest of the plan. */
+  warning?: string;
 }
 
 export interface Row {
@@ -52,6 +54,7 @@ export function readRecord(value: unknown): RecordData | undefined {
   const record = value as Partial<RecordData> | null;
   if (record?.version !== 1 || !Array.isArray(record.edits) ||
       (record.summary !== undefined && typeof record.summary !== "string") ||
+      (record.warning !== undefined && typeof record.warning !== "string") ||
       !record.edits.every((edit) => Array.isArray(edit) && typeof edit[0] === "string" && isEdit(edit[1]))) {
     return undefined;
   }
