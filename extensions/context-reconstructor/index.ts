@@ -9,7 +9,7 @@ import {
   type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { editGuide } from "./guidance.ts";
-import { hiddenReasoningSavings, indexHistory, readRecord, RECORD_TYPE, renderHistory, type RecordData, type Row } from "./history.ts";
+import { hiddenReasoningSavings, indexHistory, protectHistory, readRecord, RECORD_TYPE, renderHistory, type RecordData, type Row } from "./history.ts";
 import { resolvePlan } from "./plan.ts";
 import { MAX_PLAN_ATTEMPTS, requestCorrection, requestScript } from "./planner.ts";
 import type { PlanRejection } from "./script.ts";
@@ -99,6 +99,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
   async function reconstruct(rows: Row[], ctx: ExtensionContext, instructions: string, limit?: number): Promise<Reconstruction> {
     if (active) return { status: "unchanged", reason: "Reconstruction is already running." };
     if (!ctx.model) return { status: "unchanged", reason: "Select a model before reconstructing." };
+    protectHistory(rows, settings.protectedMessages);
     if (!rows.some((row) => !row.protected)) {
       return { status: "unchanged", reason: "There are no conversation entries to edit yet. Send a message first." };
     }
@@ -214,6 +215,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     if (!toolMode && !hasEdits && Math.max(usage, originalEstimate) <= trigger) return;
     const projection = ctx.sessionManager.buildSessionProjection();
     const rows = indexHistory(projection, event.messages);
+    if (toolMode && rows) protectHistory(rows, settings.protectedMessages);
     const toolUser = toolMode?.setRequest(rows, ctx.model);
     if (!rows) return;
     const messages = hasEdits ? renderHistory(rows) : event.messages;

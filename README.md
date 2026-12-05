@@ -25,6 +25,7 @@ Add a `context-reconstructor` object to your Pi `settings.json` or the project's
   "context-reconstructor": {
     "trigger": { "type": "context-threshold", "value": 80 },
     "summaryGuide": "Record open decisions and the next concrete step.",
+    "protectedMessages": ["USER", "ASSISTANT", "SUMMARY", "TOOL:read"],
     "toolMode": true
   }
 }
@@ -43,6 +44,8 @@ Pi checks the estimated context size before each model request. The trigger sele
 `default` is used if you omit `trigger`. The CLI flag `--reconstruct-threshold 80000` overrides the threshold unless the trigger is `never`.
 
 `summaryGuide` replaces the built-in summary instructions. Omit it for the built-in guide or use `""` to remove that section.
+
+`protectedMessages` marks matching history as `[protected]` in manual, automatic, and tool-driven reconstruction. Use `USER` for user messages, `ASSISTANT` for assistant text, `SUMMARY` for summaries, and `TOOL:<name>` for both calls and results of an exact tool name. The default list is empty; Pi's system entries remain protected.
 
 With `toolMode: true`, Pi always offers the `reconstruct` tool with its instructions in the system prompt. The model can fetch an index and apply its own Edit-Script even below the threshold. Crossing the threshold only sends a reminder; it leaves the system prompt and tool list untouched. With `toolMode: false` (the default), the trigger starts a separate planning request.
 

@@ -143,6 +143,16 @@ export function indexHistory(projection: SessionProjection, request?: readonly A
   return rows;
 }
 
+export function protectHistory(rows: readonly Row[], selectors: ReadonlySet<string>): void {
+  if (!selectors.size) return;
+  for (const row of rows) {
+    if (row.protected) continue;
+    const tool = row.role === "TOOLCALL" && row.block?.type === "toolCall" ? row.block.name
+      : row.role === "TOOLRESULT" && row.message.role === "toolResult" ? row.message.toolName : undefined;
+    row.protected = tool === undefined ? selectors.has(row.role) : selectors.has(`TOOL:${tool}`);
+  }
+}
+
 function contentHead(content: string | readonly (TextContent | { type: "image" })[], limit: number): string {
   if (typeof content === "string") return content.slice(0, limit);
   let text = "";

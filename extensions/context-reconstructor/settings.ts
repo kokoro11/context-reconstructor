@@ -1,4 +1,4 @@
-/** Read effective Pi settings and translate the selected trigger into a token threshold. */
+/** Read effective Pi settings for triggers, planner guidance, and protected history. */
 
 import { DEFAULT_COMPACTION_SETTINGS, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 
@@ -10,9 +10,14 @@ export interface ReconstructorSettings {
   trigger: Trigger;
   toolMode: boolean;
   summaryGuide?: string;
+  protectedMessages: ReadonlySet<string>;
 }
 
-export const DEFAULT_SETTINGS: ReconstructorSettings = { trigger: { type: "default" }, toolMode: false };
+export const DEFAULT_SETTINGS: ReconstructorSettings = {
+  trigger: { type: "default" },
+  toolMode: false,
+  protectedMessages: new Set(),
+};
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -29,6 +34,25 @@ function parseTrigger(input: unknown): Trigger | undefined {
   return undefined;
 }
 
+function parseProtectedMessages(input: unknown, warn: (message: string) => void): ReadonlySet<string> {
+  if (!Array.isArray(input)) {
+    warn("context-reconstructor.protectedMessages must be an array.");
+    return DEFAULT_SETTINGS.protectedMessages;
+  }
+  const messages = new Set<string>();
+  let invalid = false;
+  for (const value of input) {
+    if (value === "USER" || value === "ASSISTANT" || value === "SUMMARY" ||
+        (typeof value === "string" && /^TOOL:\S+$/.test(value))) {
+      messages.add(value);
+    } else {
+      invalid = true;
+    }
+  }
+  if (invalid) warn("Ignored invalid entries in context-reconstructor.protectedMessages. Use USER, ASSISTANT, SUMMARY, or TOOL:<name>.");
+  return messages;
+}
+
 export function readSettings(pi: ExtensionAPI, warn: (message: string) => void): ReconstructorSettings {
   const effective = pi.getSettings();
   const raw = "context-reconstructor" in effective ? effective["context-reconstructor"] : undefined;
@@ -39,6 +63,7 @@ export function readSettings(pi: ExtensionAPI, warn: (message: string) => void):
     else if (raw.toolMode !== undefined) warn("context-reconstructor.toolMode must be a boolean. Tool mode is off.");
     if (typeof raw.summaryGuide === "string") settings.summaryGuide = raw.summaryGuide;
     else if (raw.summaryGuide !== undefined) warn("context-reconstructor.summaryGuide must be a string. Using the built-in guide.");
+    if (raw.protectedMessages !== undefined) settings.protectedMessages = parseProtectedMessages(raw.protectedMessages, warn);
     if (raw.trigger !== undefined) {
       const trigger = parseTrigger(raw.trigger);
       if (trigger) settings.trigger = trigger;
