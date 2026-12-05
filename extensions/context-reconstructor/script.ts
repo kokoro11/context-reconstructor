@@ -16,6 +16,15 @@ interface Script {
 const START = /^start[ \t]+#(\d+)$/;
 const EDIT = /^(keep|truncate|drop)[ \t]+#(\d+)(?:~(\d+))?(?:[ \t]+("(?:[^"\\]|\\.)*"))?$/;
 
+export function extractTextScript(text: string): string | undefined {
+  const payload = text.trimStart();
+  const fenced = /^```[\w-]*[ \t]*\r?\n([\s\S]*?)\r?\n```$/.exec(payload.trimEnd());
+  const script = (fenced?.[1] ?? payload).trimStart();
+  const newline = script.indexOf("\n");
+  const firstLine = newline === -1 ? script : script.slice(0, newline);
+  return START.test(firstLine.trimEnd()) ? script : undefined;
+}
+
 export function parseScript(source: string, rows: readonly { protected: boolean }[]): Script {
   const lines = source.split(/\r?\n/);
   const first = lines.findIndex((line) => line.trim() !== "");

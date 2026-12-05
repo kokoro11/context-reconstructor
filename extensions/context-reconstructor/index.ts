@@ -13,6 +13,22 @@ import { indexHistory, readRecord, RECORD_TYPE, renderHistory, type Row } from "
 import { resolvePlan } from "./plan.ts";
 import { requestScript } from "./planner.ts";
 
+type Reconstruction =
+  | { status: "applied"; edited: number; summary: boolean }
+  | { status: "unchanged" | "cancelled" | "failed"; reason: string };
+
+function report(ctx: ExtensionContext, result: Reconstruction): void {
+  if (result.status === "applied") {
+    const edits = result.edited === 1 ? "1 entry edited" : `${result.edited} entries edited`;
+    const details = result.edited ? edits + (result.summary ? ", summary added" : "") : "summary added";
+    ctx.ui.notify(`Context reconstructed: ${details}. The next request will use this context.`, "info");
+  } else if (result.status === "failed") {
+    ctx.ui.notify(`Reconstruction failed: ${result.reason}`, "warning");
+  } else {
+    ctx.ui.notify(`Context unchanged: ${result.reason}`, "info");
+  }
+}
+
 function contextTokens(messages: AgentMessage[]): number {
   const system = getCurrentSystemMessage(messages);
   let tokens = system ? estimateTokens(system) : 0;
@@ -55,44 +71,62 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
   let active: AbortController | undefined;
   let lastAttempt: { message: string; model: ExtensionContext["model"] } | undefined;
 
-  function clearRun(): void {
-    active?.abort();
-    active = undefined;
+  function clearRun(ctx: ExtensionContext): void {
+    if (active) {
+      active.abort();
+      active = undefined;
+      ctx.ui.setStatus(RECORD_TYPE, undefined);
+    }
     lastAttempt = undefined;
   }
 
   function restore(ctx: ExtensionContext): void {
-    clearRun();
+    clearRun(ctx);
     const lastEdit = ctx.sessionManager.getBranch().findLast((entry) =>
       entry.type === "custom" && entry.customType === RECORD_TYPE && readRecord(entry.data) !== undefined,
     );
     editTime = lastEdit ? Date.parse(lastEdit.timestamp) : undefined;
   }
 
-  async function reconstruct(rows: Row[], ctx: ExtensionContext, instructions: string, limit?: number): Promise<boolean> {
-    if (active || !ctx.model || !rows.some((row) => !row.protected)) return false;
+  async function reconstruct(rows: Row[], ctx: ExtensionContext, instructions: string, limit?: number): Promise<Reconstruction> {
+    if (active) return { status: "unchanged", reason: "Reconstruction is already running." };
+    if (!ctx.model) return { status: "unchanged", reason: "Select a model before reconstructing." };
+    if (!rows.some((row) => !row.protected)) {
+      return { status: "unchanged", reason: "There are no conversation entries to edit yet. Send a message first." };
+    }
     const model = ctx.model;
     const leaf = ctx.sessionManager.getLeafId();
     const controller = new AbortController();
     active = controller;
     const signal = ctx.signal ? AbortSignal.any([ctx.signal, controller.signal]) : controller.signal;
     try {
-      const { script, response } = await requestScript(ctx, model, rows, signal, instructions);
-      if (ctx.sessionManager.getLeafId() !== leaf || ctx.model !== model || signal.aborted) return false;
+      if (limit === undefined) ctx.ui.setStatus(RECORD_TYPE, "Planning context reconstruction…");
+      const plan = await requestScript(ctx, model, rows, signal, instructions);
+      signal.throwIfAborted();
+      if (ctx.sessionManager.getLeafId() !== leaf || ctx.model !== model) {
+        return { status: "cancelled", reason: "The conversation or model changed during planning. Run /reconstruct again." };
+      }
+      const { response } = plan;
       pi.appendUsage({ kind: RECORD_TYPE, model: response.model, provider: response.provider, usage: response.usage });
-      const record = resolvePlan(script ?? "", rows);
-      if (!record.edits.length && !record.summary) return false;
+      if ("reason" in plan) return { status: "unchanged", reason: plan.reason };
+      const record = resolvePlan(plan.script, rows);
+      if (!record.edits.length && !record.summary) {
+        return { status: "unchanged", reason: "The Edit-Script had no applicable edits." };
+      }
       if (limit !== undefined && contextTokens(renderHistory(rows, new Map(record.edits), record.summary)) >= limit) {
-        return false;
+        return { status: "unchanged", reason: "The Edit-Script would not reduce the context size." };
       }
       pi.appendEntry(RECORD_TYPE, record);
       editTime = Date.now();
-      return true;
+      return { status: "applied", edited: record.edits.length, summary: Boolean(record.summary) };
     } catch (error) {
-      if (!signal.aborted) ctx.ui.notify(`Reconstruction failed: ${error instanceof Error ? error.message : String(error)}`, "warning");
-      return false;
+      if (signal.aborted) return { status: "cancelled", reason: "Reconstruction was cancelled." };
+      return { status: "failed", reason: error instanceof Error ? error.message : String(error) };
     } finally {
-      if (active === controller) active = undefined;
+      if (active === controller) {
+        active = undefined;
+        if (limit === undefined) ctx.ui.setStatus(RECORD_TYPE, undefined);
+      }
     }
   }
 
@@ -108,7 +142,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     }
   });
   pi.on("session_tree", (_event, ctx) => restore(ctx));
-  pi.on("session_shutdown", clearRun);
+  pi.on("session_shutdown", (_event, ctx) => clearRun(ctx));
 
   // Pi's built-in compaction rewrites the transcript head even with a custom
   // summary. Use the request hook instead, where the original prefix survives.
@@ -124,13 +158,8 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
         ctx.ui.notify("Wait for the current request to finish before reconstructing.", "warning");
         return;
       }
-      if (!ctx.model) {
-        ctx.ui.notify("Select a model before reconstructing.", "warning");
-        return;
-      }
       const rows = indexHistory(ctx.sessionManager.buildSessionProjection());
-      const changed = rows && await reconstruct(rows, ctx, args.trim());
-      ctx.ui.notify(changed ? "Context reconstructed." : "Context unchanged.", "info");
+      report(ctx, await reconstruct(rows, ctx, args.trim()));
     },
   });
 
@@ -152,8 +181,9 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
       lastAttempt = { message: latest, model: ctx.model };
       const currentUser = rows.findLast((row) => row.role === "USER");
       if (currentUser) currentUser.protected = true;
-      const changed = await reconstruct(rows, ctx, "", estimate);
-      if (changed) {
+      const result = await reconstruct(rows, ctx, "", estimate);
+      if (result.status === "failed") report(ctx, result);
+      if (result.status === "applied") {
         const updated = indexHistory(ctx.sessionManager.buildSessionProjection(), event.messages);
         if (updated) {
           lastAttempt = { message: updated.findLast((row) => row.role !== "SYSTEM")?.key ?? latest, model: ctx.model };

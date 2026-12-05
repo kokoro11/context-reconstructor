@@ -40,8 +40,16 @@ async function fixture(automatic: boolean, previous?: SessionManager) {
     settingsManager: settings, noTools: "all",
   });
   const errors: unknown[] = [];
-  await session.bindExtensions({ mode: "print", onError: (error) => { errors.push(error); } });
-  return { session, manager, faux, errors };
+  const notices: string[] = [];
+  await session.bindExtensions({
+    mode: "print",
+    uiContext: {
+      ...session.extensionRunner.getUIContext(),
+      notify: (message) => { notices.push(message); },
+    },
+    onError: (error) => { errors.push(error); },
+  });
+  return { session, manager, faux, errors, notices };
 }
 
 function userText(context: TranscriptContext): string {
@@ -130,6 +138,49 @@ test("manual edits survive restart, reindex summaries, and stay on the branch th
     assert.equal(answerText(requests[2]), LONG_ANSWER);
     assert.equal(manager.getBranch().some((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE), false);
     assert.deepEqual(errors, []);
+  } finally {
+    session.dispose();
+  }
+});
+
+test("manual reconstruction applies an Edit-Script returned as text", async () => {
+  const { session, faux, notices } = await fixture(false);
+  try {
+    let outgoing!: TranscriptContext;
+    faux.setResponses([
+      fauxAssistantMessage(LONG_ANSWER),
+      fauxAssistantMessage('```text\nstart #2\ntruncate #2 "short evidence"\n```'),
+      (context) => { outgoing = context; return fauxAssistantMessage("continued"); },
+    ]);
+    await session.prompt("initial request");
+    await session.prompt("/reconstruct");
+    assert.match(notices.at(-1) ?? "", /^Context reconstructed\b/);
+    await session.prompt("continue");
+    assert.equal(answerText(outgoing), "short evidence");
+  } finally {
+    session.dispose();
+  }
+});
+
+test("manual reconstruction explains why it kept the context unchanged", async () => {
+  const { session, faux, notices } = await fixture(false);
+  try {
+    let outgoing!: TranscriptContext;
+    faux.setResponses([
+      fauxAssistantMessage(LONG_ANSWER),
+      fauxAssistantMessage("The opening evidence looks useful."),
+      plan("start #2\nkeep #2"),
+      (context) => { outgoing = context; return fauxAssistantMessage("continued"); },
+    ]);
+    await session.prompt("/reconstruct");
+    assert.match(notices.at(-1) ?? "", /no conversation entries to edit/i);
+    await session.prompt("initial request");
+    await session.prompt("/reconstruct");
+    assert.match(notices.at(-1) ?? "", /did not return an Edit-Script/);
+    await session.prompt("/reconstruct");
+    assert.match(notices.at(-1) ?? "", /no applicable edits/i);
+    await session.prompt("continue");
+    assert.equal(answerText(outgoing), LONG_ANSWER);
   } finally {
     session.dispose();
   }
