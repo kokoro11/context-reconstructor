@@ -103,7 +103,10 @@ export function resolvePlan(
       }
     }
   }
-  if (edits.size || summary) return { record: { version: 1, edits: [...edits], summary, detached, warning } };
+  if (edits.size || summary) {
+    if (skipped) warning = warning ? `${skipped}\n${warning}` : skipped;
+    return { record: { version: 1, edits: [...edits], summary, detached, warning } };
+  }
   if (warning) return { reason: `Skipped changes that would break a tool exchange.\n${warning}`, retry: "rewrite" };
   if (skipped) return { reason: skipped, retry: "rewrite" };
   return { reason: "The model chose to keep all entries." };

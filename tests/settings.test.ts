@@ -101,7 +101,19 @@ test("tool mode keeps the system and tools stable across a threshold and a model
         header = hint.split("\n", 1)[0];
         assert.match(header, /^index \S+$/);
         return fauxAssistantMessage(fauxToolCall("reconstruct", {
-          input: `${header}\nstart #2\ntruncate #2 "short evidence"\nsummary>\nremaining work`,
+          input: `${header}\nstart #0\ndrop #0 1\ntruncate #2 "misapplied evidence"`,
+        }, { id: "invalid" }));
+      },
+      (context) => {
+        requests.push(context);
+        const invalid = context.messages.find((m) => m.role === "toolResult" && m.toolCallId === "invalid");
+        assert.ok(invalid?.role === "toolResult");
+        assert.equal(invalid.isError, true);
+        assert.match(contentText(invalid.content), /line 2.*drop/i);
+        assert.equal(answerText(context), LONG_ANSWER);
+        assert.equal(manager.getBranch().some((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE), false);
+        return fauxAssistantMessage(fauxToolCall("reconstruct", {
+          input: `${header}\nstart #0\ndrop #0\ndrop #999\ntruncate #2 "short evidence"\nsummary>\nremaining work`,
         }, { id: "apply" }));
       },
       (context) => {
@@ -125,9 +137,13 @@ test("tool mode keeps the system and tools stable across a threshold and a model
     assert.match(userText(requests[1]), /Context threshold reached/);
     assert.doesNotMatch(userText(requests[2]), /Context threshold reached/);
     assert.doesNotMatch(userText(requests[1]), /Compaction Hint/);
-    assert.equal(answerText(requests[3]), "short evidence");
-    assert.match(userText(requests[3]), /\[Context summary\]\nremaining work/);
-    const stale = requests[4].messages.find((m) => m.role === "toolResult" && m.toolCallId === "reuse");
+    assert.equal(answerText(requests[4]), "short evidence");
+    assert.match(userText(requests[4]), /\[Context summary\]\nremaining work/);
+    const applied = requests[4].messages.find((m) => m.role === "toolResult" && m.toolCallId === "apply");
+    assert.ok(applied?.role === "toolResult");
+    assert.equal(applied.isError, false);
+    assert.match(contentText(applied.content), /Context partially reconstructed.*Skipped invalid targets/s);
+    const stale = requests[5].messages.find((m) => m.role === "toolResult" && m.toolCallId === "reuse");
     assert.ok(stale?.role === "toolResult");
     assert.match(contentText(stale.content), /index has expired/);
     assert.equal(manager.getBranch().filter((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE).length, 1);

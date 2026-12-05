@@ -19,7 +19,7 @@ export interface RecordData {
   script?: string;
   /** Tool entries replayed as history, with their original payloads intact. */
   detached?: string[];
-  /** Explains tool exchange ranges preserved while applying the rest of the plan. */
+  /** Explains skipped instructions when the rest of the plan applies. */
   warning?: string;
 }
 

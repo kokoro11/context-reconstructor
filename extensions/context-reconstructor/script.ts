@@ -27,9 +27,9 @@ export interface PlanRejection {
 
 export const REJECT_MARKER = "<<<fail_current_reconstruct>>>";
 
-const INVALID_EDITS = "Skipped invalid, conflicting, or protected edits.";
+const SKIPPED_TARGETS = "Skipped invalid targets, protected entries, or conflicting ranges.";
 const START = /^start[ \t]+#(\d+)$/;
-const EDIT = /^(keep|truncate|drop)[ \t]+#(\d+)(?:~#?(\d+))?(?:[ \t]+(?:("(?:[^"\\]|\\.)*")|(\d+)))?$/;
+const EDIT = /^(keep|truncate|drop)[ \t]+#(\d+)(?:[ \t]*~[ \t]*#?(\d+))?(?:[ \t]+(?:("(?:[^"\\]|\\.)*")|(\d+)))?$/;
 const DROP_ALL_THINK = /^drop_all_think[ \t]+(\d+)$/;
 const SCRIPT_OPENING = /^(?:(?:start|keep|truncate|drop)[ \t]+#\d+|summary>$)/;
 
@@ -41,6 +41,10 @@ export function extractTextScript(text: string): string | undefined {
   const newline = script.indexOf("\n");
   const firstLine = (newline === -1 ? script : script.slice(0, newline)).trimEnd();
   return SCRIPT_OPENING.test(firstLine) || DROP_ALL_THINK.test(firstLine) ? script : undefined;
+}
+
+function formatError(line: number, message: string): PlanRejection {
+  return { reason: `Line ${line + 1}: ${message}`, retry: "format" };
 }
 
 export function parseScript(
@@ -71,49 +75,50 @@ export function parseScript(
     if (!line) continue;
     if (line === "summary>") {
       const body = lines.slice(i + 1).join("\n");
-      if (start < rows.length && body.trim()) summary = body;
-      else skipped ??= INVALID_EDITS;
+      if (body.trim()) {
+        if (start < rows.length) summary = body;
+        else skipped ??= "Skipped the summary because start is past the last entry.";
+      }
       break;
     }
     const dropThink = DROP_ALL_THINK.exec(line);
     if (dropThink) {
       const limit = Number(dropThink[1]);
-      if (Number.isSafeInteger(limit)) dropThinkLimit = limit;
-      else skipped ??= INVALID_EDITS;
+      if (!Number.isSafeInteger(limit)) return formatError(i, "drop_all_think requires a nonnegative safe integer.");
+      dropThinkLimit = limit;
       continue;
     }
     // An ambiguous prefix invalidates the script, including its summary.
-    if (/^start\b/.test(line)) return { reason: "The edit plan must have exactly one start line.", retry: "format" };
+    if (/^start\b/.test(line)) return formatError(i, "The edit plan must have exactly one start line.");
     const match = EDIT.exec(line);
-    if (!match) {
-      skipped ??= INVALID_EDITS;
-      continue;
-    }
+    if (!match) return formatError(i, "Expected a valid keep, drop, truncate, drop_all_think, or summary> instruction.");
     const op = match[1];
     const from = Number(match[2]);
     const to = match[3] === undefined ? from : Number(match[3]);
-    if (from < start || from > to || to >= rows.length ||
-        (op !== "keep" && protectedCount[to + 1] !== protectedCount[from])) {
-      skipped ??= INVALID_EDITS;
-      continue;
-    }
     const quoted = match[4];
     const digits = match[5];
+    let instruction: Instruction;
     if (op === "keep" || op === "drop") {
-      if (quoted === undefined && digits === undefined) candidates.push({ op, from, to });
-      else skipped ??= INVALID_EDITS;
+      if (quoted !== undefined || digits !== undefined) return formatError(i, `${op} accepts only an index or range.`);
+      instruction = { op, from, to };
     } else if (quoted !== undefined) {
       try {
-        candidates.push({ op: "replace", from, to, text: JSON.parse(quoted) as string, range: match[3] !== undefined });
+        instruction = { op: "replace", from, to, text: JSON.parse(quoted) as string, range: match[3] !== undefined };
       } catch {
-        skipped ??= INVALID_EDITS;
+        return formatError(i, "The truncate replacement must be a valid JSON string.");
       }
     } else if (digits !== undefined) {
       const limit = Number(digits);
-      if (Number.isSafeInteger(limit)) candidates.push({ op: "truncate", from, to, limit });
-      else skipped ??= INVALID_EDITS;
+      if (!Number.isSafeInteger(limit)) return formatError(i, "The truncate limit must be a nonnegative safe integer.");
+      instruction = { op: "truncate", from, to, limit };
     } else {
-      skipped ??= INVALID_EDITS;
+      return formatError(i, "truncate requires a nonnegative integer or a quoted JSON string.");
+    }
+    if (from < start || from > to || to >= rows.length ||
+        (op !== "keep" && protectedCount[to + 1] !== protectedCount[from])) {
+      skipped ??= SKIPPED_TARGETS;
+    } else {
+      candidates.push(instruction);
     }
   }
 
@@ -128,7 +133,7 @@ export function parseScript(
       end = Math.max(end, candidates[j++].to);
     }
     if (j > i + 1) {
-      skipped ??= INVALID_EDITS;
+      skipped ??= SKIPPED_TARGETS;
       instructions.push({ op: "keep", from: instruction.from, to: end });
     } else {
       instructions.push(instruction);

@@ -67,7 +67,7 @@ export function registerToolMode(pi: ExtensionAPI, save: (record: RecordData, sc
           snapshot = undefined;
           throw new Error(`Context unchanged after ${MAX_PLAN_ATTEMPTS} attempts: ${resolved.reason}`);
         }
-        throw new Error(resolved.reason);
+        throw new Error(`${resolved.reason} Retry with the same index and a corrected Edit-Script.`);
       }
       snapshot = undefined;
       save(resolved.record, script);

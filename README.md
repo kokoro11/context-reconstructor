@@ -72,4 +72,4 @@ On providers that support freeform tools, the model sends the script as raw text
 
 You can drop a call, its result, or linked signed thinking separately. The surviving calls and results keep their content and are sent as ordinary history. Put `start` at or before any call whose format needs to change.
 
-Unlisted entries stay intact unless `drop_all_think` applies. Protected entries stay intact. Automatic reconstruction protects the latest user message and applies only edits that reduce the estimated context size.
+Unlisted entries stay intact unless `drop_all_think` applies. A malformed instruction rejects the draft for correction. Edits targeting protected or out-of-range entries, or overlapping another edit, are skipped and reported. Automatic reconstruction protects the latest user message and applies only edits that reduce the estimated context size.

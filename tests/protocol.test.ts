@@ -145,12 +145,17 @@ test("range replacements occupy the first slot, and prior summaries can be chang
   assert.equal(indexHistory(session.buildSessionProjection())?.some((row) => row.role === "SUMMARY"), false);
 });
 
-test("removed operations leave their targets intact and unrelated valid edits still apply", () => {
-  const session = history();
-  const rows = indexHistory(session.buildSessionProjection());
-  for (const invalid of ["drop_all_think", "drop_all_think -1", "truncate #5", "truncate #3~4"]) {
-    const plan = resolveEdits(`start #2\n${invalid}\ndrop #6`, rows);
-    assert.deepEqual(plan.edits, [[rows[6].key, null]], invalid);
+test("malformed instructions reject the whole draft for correction", () => {
+  const rows = indexHistory(history().buildSessionProjection());
+  for (const invalid of [
+    "drop_all_think", "drop_all_think -1", "drop_all_think 9007199254740992",
+    "truncate #5", "truncate #3~4", 'truncate #1 "bad\\q"', "truncate #5 -1", "truncate #5 1.5",
+    "truncate #5 9007199254740992", "drop #5 10", "drop #5~##6", "not a command", "start #2",
+  ]) {
+    const plan = resolvePlan(`start #1\ndrop #6\n${invalid}\nsummary>\nDraft only.`, rows);
+    assert.ok("reason" in plan, invalid);
+    assert.equal(plan.retry, "format", invalid);
+    assert.match(plan.reason, /^Line 3:/, invalid);
   }
 });
 
@@ -163,7 +168,7 @@ test("the last valid drop_all_think limit applies from start, with keep and summ
   const rows = indexHistory(session.buildSessionProjection());
   const plan = resolveEdits([
     "start #8", "drop_all_think 0", "keep #9~#10", 'truncate #11 "Keep this finding."',
-    "drop_all_think 3", "drop_all_think 9007199254740992", "drop_all_think",
+    "drop_all_think 3",
   ].join("\n"), rows);
   assert.deepEqual(new Map(plan.edits), new Map([
     [rows[8].key, null], [rows[11].key, { text: "Keep this finding.", summary: true }],
@@ -224,27 +229,20 @@ test("the rejection marker discards the entire draft wherever it occurs", () => 
   }
 });
 
-test("malformed, conflicting, protected, and out-of-range directives keep their entries", () => {
+test("conflicting, protected, and out-of-range directives are reported and skipped", () => {
   const session = history();
   session.appendMessage({ role: "system", timestamp: 7, content: "updated tool instructions" });
   const rows = indexHistory(session.buildSessionProjection())!;
   const script = [
-    "start #0", "drop #0~1", 'truncate #1 "bad\\q"', "drop #3~2", "drop #5", "keep #5~6",
-    "drop #6~7", "drop #99999999999999999999", "not a command", "drop #2",
+    "start #0", "drop #0~1", "drop #3~2", "drop #5", "keep #5 ~ #6",
+    "drop #6~7", "drop #99999999999999999999", "drop #2",
   ].join("\r\n");
   const plan = resolveEdits(script, rows);
   assert.deepEqual(plan.edits, [[rows[2].key, null]]);
+  assert.match(plan.warning ?? "", /Skipped invalid targets/);
   const rendered = renderHistory(rows, new Map(plan.edits));
   assert.equal(rendered[0], rows[0].message);
   assert.equal(rendered.at(-1), rows[7].message);
-  assert.ok("reason" in resolvePlan("start #1\ndrop #1\nstart #2\nsummary>\nignore", rows));
-  assert.ok("reason" in resolvePlan("drop #1\nsummary>\nignore", rows));
-  const badRange = resolvePlan("start #5\ndrop #5~##6", rows);
-  assert.ok("reason" in badRange);
-  assert.equal(badRange.retry, "rewrite");
-  for (const op of ["truncate #5 -1", "truncate #5 1.5", "truncate #5 9007199254740992", "drop #5 10"]) {
-    assert.ok("reason" in resolvePlan(`start #5\n${op}`, rows), op);
-  }
 });
 
 test("dropping only a result replays the call arguments as history", () => {
