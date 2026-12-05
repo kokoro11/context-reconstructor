@@ -248,6 +248,47 @@ test("opaque THINK rows show only provider text, when available, in the planning
   }
 });
 
+test("automatic reconstruction sends a summary in place of opaque THINK", async () => {
+  const seed = await fixture(false);
+  seed.session.dispose();
+  const model = seed.faux.getModel();
+  const answer = fauxAssistantMessage([
+    { ...fauxThinking(""), thinkingSignature: "opaque-provider-payload" },
+    fauxText("Answer to preserve."),
+  ]);
+  seed.manager.appendMessage({ role: "system", content: "Fixed test instructions.", timestamp: 1 });
+  seed.manager.appendMessage({ role: "user", content: "original request", timestamp: 2 });
+  seed.manager.appendMessage({
+    ...answer, api: model.api, model: model.id, provider: model.provider,
+    usage: { ...answer.usage, output: 2005, reasoning: 2000, totalTokens: 2005 },
+  });
+  const { session, faux, errors, chat } = await fixture(true, seed.manager);
+  try {
+    const draft = 'start #2\ntruncate #2 "The cache key was verified."';
+    let outgoing: TranscriptContext | undefined;
+    const reply = (context: TranscriptContext) => {
+      if (userText(context).includes("Compaction Hint:")) {
+        assert.match(userText(context), /^#2 THINK \[2000 tok\]$/m);
+        return plan(draft);
+      }
+      outgoing = context;
+      return fauxAssistantMessage("continued");
+    };
+    faux.setResponses([reply, reply, reply, reply]);
+    await session.prompt("follow-up request");
+    assert.ok(outgoing);
+    assert.equal(userText(outgoing),
+      "original request\n[Context summary]\nThe cache key was verified.\nfollow-up request", chat.at(-1));
+    assert.equal(answerText(outgoing), "Answer to preserve.");
+    assert.equal(outgoing.messages.some((message) =>
+      message.role === "assistant" && message.content.some((block) => block.type === "thinking")), false);
+    assert.match(chat.at(-1) ?? "", /1 summary written/);
+    assert.deepEqual(errors, []);
+  } finally {
+    session.dispose();
+  }
+});
+
 test("requests one format correction before applying a plan without a start line", async () => {
   const { session, manager, faux, chat, renderEntry } = await fixture(false);
   const broken = "keep #0\ndrop #1~#2\nsummary>\nThe earlier exchange is complete.";

@@ -82,9 +82,13 @@ export function registerTranscript(pi: ExtensionAPI) {
     const record = readRecord(entry.data);
     if (!record) return undefined;
     const count = record.edits.length;
+    let summaries = record.summary ? 1 : 0;
+    for (const [, edit] of record.edits) {
+      if (edit?.summary) summaries++;
+    }
     const parts: string[] = [];
     if (count) parts.push(`${count} ${count === 1 ? "entry" : "entries"} edited`);
-    if (record.summary) parts.push("summary added");
+    if (summaries) parts.push(`${summaries} ${summaries === 1 ? "summary" : "summaries"} written`);
     const detail: CardDetail | undefined = typeof record.script === "string"
       ? { kind: "script", text: record.script }
       : record.summary ? { kind: "summary", text: record.summary } : undefined;

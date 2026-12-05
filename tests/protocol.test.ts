@@ -189,13 +189,22 @@ test("signed THINK can be removed only with the native tool exchange it supports
   assert.ok("reason" in bulk);
   assert.equal(bulk.retry, "rewrite");
   assert.match(bulk.reason, /tool exchange/);
+  const quoted = resolvePlan('start #2\ntruncate #2 "Verified the result."', rows);
+  assert.ok("reason" in quoted);
+  assert.match(quoted.reason, /tool exchange/);
 
   const kept = resolveEdits("start #2\ndrop_all_think 0\nkeep #2\ndrop #3\nsummary>\nTool work remains.", rows);
   assert.deepEqual(kept.edits, []);
   assert.equal(kept.summary, "Tool work remains.");
 
-  const plan = resolveEdits("start #2\ndrop #2~4", rows);
-  assert.deepEqual(renderHistory(rows, new Map(plan.edits)), [rows[1].message]);
+  const dropped = resolveEdits("start #2\ndrop #2~4", rows);
+  assert.deepEqual(renderHistory(rows, new Map(dropped.edits)), [rows[1].message]);
+
+  const plan = resolveEdits('start #2\ntruncate #2~4 "Verified the result."', rows);
+  const [user, summary] = renderHistory(rows, new Map(plan.edits));
+  assert.equal(user, rows[1].message);
+  assert.equal(summary.role, "custom");
+  assert.equal(summary.content, "[Context summary]\nVerified the result.");
 });
 
 test("the rejection marker discards the entire draft wherever it occurs", () => {

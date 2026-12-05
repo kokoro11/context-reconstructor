@@ -9,7 +9,7 @@ import {
   type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { editGuide } from "./guidance.ts";
-import { indexHistory, readRecord, RECORD_TYPE, renderHistory, type RecordData, type Row } from "./history.ts";
+import { hiddenReasoningSavings, indexHistory, readRecord, RECORD_TYPE, renderHistory, type RecordData, type Row } from "./history.ts";
 import { resolvePlan } from "./plan.ts";
 import { MAX_PLAN_ATTEMPTS, requestCorrection, requestScript } from "./planner.ts";
 import type { PlanRejection } from "./script.ts";
@@ -39,6 +39,12 @@ function contextTokens(messages: AgentMessage[]): number {
     if (message.role !== "system") tokens += estimateTokens(message);
   }
   return tokens;
+}
+
+function reducesContext(rows: readonly Row[], record: RecordData, limit: number): boolean {
+  const changes = new Map(record.edits);
+  const projected = contextTokens(renderHistory(rows, changes, record.summary));
+  return projected < limit + hiddenReasoningSavings(rows, changes);
 }
 
 function recentUsage(messages: AgentMessage[], model: ExtensionContext["model"], after: number): number {
@@ -124,7 +130,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
         let rejection: PlanRejection;
         if ("record" in resolved) {
           const { record } = resolved;
-          if (limit === undefined || contextTokens(renderHistory(rows, new Map(record.edits), record.summary)) < limit) {
+          if (limit === undefined || reducesContext(rows, record, limit)) {
             save(record, script);
             return { status: "applied" };
           }

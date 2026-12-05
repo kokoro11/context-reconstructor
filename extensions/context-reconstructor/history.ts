@@ -182,6 +182,18 @@ export function rowTokens(row: Row): number {
   return estimateTokens(row.message);
 }
 
+export function hiddenReasoningSavings(rows: readonly Row[], changes: ReadonlyMap<string, Edit>): number {
+  // Pi's text-based estimate already counts readable thinking, but omits the
+  // remaining reasoning tokens reported by the provider.
+  let tokens = 0;
+  for (const { key, role, block, reasoningTokens } of rows) {
+    if (role === "THINK" && block?.type === "thinking" && reasoningTokens !== undefined && changes.has(key)) {
+      tokens += Math.max(0, reasoningTokens - Math.ceil(block.thinking.length / 4));
+    }
+  }
+  return tokens;
+}
+
 export function renderHistory(rows: readonly Row[], changes?: ReadonlyMap<string, Edit>, summary?: string): AgentMessage[] {
   const messages: AgentMessage[] = [];
   const calls = new Set<string>();
