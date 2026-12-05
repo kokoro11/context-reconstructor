@@ -1,0 +1,13 @@
+# Development
+
+Run `bun install`, `bun run typecheck`, and `bun test`. The integration tests run Pi's SDK with a scripted local provider; they need no model credentials.
+
+## Request and storage lifecycle
+
+The entry point replaces native compaction by cancelling `session_before_compact`. `context_with_system` runs before the provider request, with the system and tool declarations already in the transcript. Pi's native compaction would rebuild the head, even with an extension-supplied summary. `/reconstruct` uses the same planner over the finalized session projection.
+
+`history.ts` verifies that the request still matches the branch projection before applying positional edits. Stable session entry and content block IDs bind the script to this history. The branch stores a sparse, versioned `custom` record of resolved edits per reconstruction. Replaying edits by ID avoids renumbering old records when earlier rows disappear; the position of each custom record anchors its optional tail summary. An isolated model request means the hint and tool call never enter the agent transcript. Billed usage is recorded separately.
+
+Pi represents several indexed rows in one assistant message. The renderer reuses unchanged messages and blocks and rebuilds only affected messages. Edited thinking and tool calls become historical text; results keep the native envelope when their original call remains. Tool batches and overlapping atomic ranges are validated together so the provider never needs a fabricated result to compensate for an edit. The provider still controls its own message encoding and cache policy.
+
+The SDK exposes compaction accounting for Pi's canonical session projection. It may show a different token count from the request-time projection; the extension's threshold is evaluated on the latter.

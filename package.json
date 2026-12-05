@@ -1,0 +1,23 @@
+{
+  "name": "context-reconstructor",
+  "version": "0.1.0",
+  "description": "Edit-Script context reconstruction for Pi",
+  "type": "module",
+  "keywords": ["pi-package"],
+  "files": ["extensions", "README.md"],
+  "pi": { "extensions": ["./extensions"] },
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-agent-core": "^1.8.0",
+    "@earendil-works/pi-ai": "^1.8.0",
+    "@earendil-works/pi-coding-agent": "^1.8.0",
+    "typebox": "^1.3.27"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.0",
+    "typescript": "^5.9.3"
+  }
+}

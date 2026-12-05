@@ -1,0 +1,210 @@
+/** Map indexed history, branch-local edit records, and native Pi messages onto each other. */
+
+import { isDeepStrictEqual } from "node:util";
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import type { AssistantMessage, TextContent } from "@earendil-works/pi-ai";
+import { estimateTokens, type SessionProjection } from "@earendil-works/pi-coding-agent";
+
+export const RECORD_TYPE = "context-reconstructor";
+type AssistantBlock = AssistantMessage["content"][number];
+type Role = "SYSTEM" | "USER" | "ASSISTANT" | "THINK" | "TOOLCALL" | "TOOLRESULT" | "SUMMARY" | "BASH" | "CUSTOM";
+export type Edit = { text: string; summary?: true } | null;
+
+export interface RecordData {
+  version: 1;
+  edits: [key: string, edit: Edit][];
+  summary?: string;
+}
+
+export interface Row {
+  key: string;
+  role: Role;
+  protected: boolean;
+  message: AgentMessage;
+  block?: AssistantBlock;
+  edit?: NonNullable<Edit>;
+}
+
+const ROLES = {
+  system: "SYSTEM",
+  user: "USER",
+  assistant: "ASSISTANT",
+  toolResult: "TOOLRESULT",
+  branchSummary: "SUMMARY",
+  compactionSummary: "SUMMARY",
+  bashExecution: "BASH",
+  custom: "CUSTOM",
+} as const satisfies Record<string, Role>;
+
+function isEdit(value: unknown): value is Edit {
+  return value === null || (typeof value === "object" && value !== null &&
+    "text" in value && typeof value.text === "string" &&
+    (!("summary" in value) || value.summary === true));
+}
+
+export function readRecord(value: unknown): RecordData | undefined {
+  const record = value as Partial<RecordData> | null;
+  if (record?.version !== 1 || !Array.isArray(record.edits) ||
+      (record.summary !== undefined && typeof record.summary !== "string") ||
+      !record.edits.every((edit) => Array.isArray(edit) && typeof edit[0] === "string" && isEdit(edit[1]))) {
+    return undefined;
+  }
+  return record as RecordData;
+}
+
+function summaryMessage(summary: string, timestamp: number): AgentMessage {
+  return {
+    role: "custom", customType: RECORD_TYPE, content: `[Context summary]\n${summary}`, display: false, timestamp,
+  };
+}
+
+export function indexHistory(projection: SessionProjection, request?: readonly AgentMessage[]): Row[] | undefined {
+  // An earlier extension may have altered the transcript. A positional index is
+  // safe to use only when it still corresponds exactly to Pi's session projection.
+  if (request && !isDeepStrictEqual(request, projection.messages)) return undefined;
+
+  const edits = new Map<string, Edit>();
+  const tails = new Map<string, string>();
+  for (const { sourceEntry } of projection.entries) {
+    if (sourceEntry.type !== "custom" || sourceEntry.customType !== RECORD_TYPE) continue;
+    const record = readRecord(sourceEntry.data);
+    if (!record) continue;
+    for (const [key, edit] of record.edits) edits.set(key, edit);
+    if (record.summary) tails.set(sourceEntry.id, record.summary);
+  }
+
+  const rows: Row[] = [];
+  let messageIndex = 0;
+  const add = (key: string, role: Role, message: AgentMessage, block?: AssistantBlock) => {
+    const protectedRow = role === "SYSTEM";
+    const edit = protectedRow ? undefined : edits.get(key);
+    if (edit === null) return;
+    rows.push({ key, role: edit?.summary ? "SUMMARY" : role, protected: protectedRow, message, block, edit });
+  };
+  if (projection.messages[0]?.role !== "system") {
+    // An empty or legacy branch may have no saved system entry yet.
+    add("system", "SYSTEM", { role: "system", content: "", timestamp: 0 });
+  }
+  for (const { sourceEntry, messages } of projection.entries) {
+    for (let i = 0; i < messages.length; i++) {
+      const message = request?.[messageIndex] ?? messages[i];
+      messageIndex++;
+      if (message.role === "bashExecution" && message.excludeFromContext) continue;
+      const key = `${sourceEntry.id}:${i}`;
+      if (message.role === "assistant" && message.content.length) {
+        for (let j = 0; j < message.content.length; j++) {
+          const block = message.content[j];
+          add(`${key}:${j}`, block.type === "thinking" ? "THINK" : block.type === "toolCall" ? "TOOLCALL" : "ASSISTANT", message, block);
+        }
+      } else {
+        add(key, ROLES[message.role], message);
+      }
+    }
+    const summary = tails.get(sourceEntry.id);
+    if (summary !== undefined) {
+      add(`${sourceEntry.id}:summary`, "SUMMARY", summaryMessage(summary, Date.parse(sourceEntry.timestamp)));
+    }
+  }
+  return rows;
+}
+
+function contentHead(content: string | readonly (TextContent | { type: "image" })[], limit: number): string {
+  if (typeof content === "string") return content.slice(0, limit);
+  let text = "";
+  for (const value of content) {
+    if (text.length >= limit) break;
+    if (text) text += "\n";
+    const part = value.type === "text" ? value.text : "[image]";
+    text += part.slice(0, limit - text.length);
+  }
+  return text;
+}
+
+export function rowHead(row: Row, limit: number): string {
+  if (row.edit) return row.edit.text.slice(0, limit);
+  const { block, message } = row;
+  if (block?.type === "text") return block.text.slice(0, limit);
+  if (block?.type === "thinking") return block.thinking.slice(0, limit);
+  if (block?.type === "toolCall") {
+    return `${block.name} ${JSON.stringify(block.arguments).slice(0, limit)}`.slice(0, limit);
+  }
+  switch (message.role) {
+    case "assistant": return "";
+    case "branchSummary":
+    case "compactionSummary": return message.summary.slice(0, limit);
+    case "bashExecution": {
+      const head = `$ ${message.command}\n`.slice(0, limit);
+      return head + message.output.slice(0, limit - head.length);
+    }
+    case "custom":
+      if (row.role === "SUMMARY" && typeof message.content === "string") {
+        return message.content.slice("[Context summary]\n".length, "[Context summary]\n".length + limit);
+      }
+      return contentHead(message.content, limit);
+    default: return contentHead(message.content, limit);
+  }
+}
+
+export function rowTokens(row: Row): number {
+  if (row.edit) return Math.ceil(row.edit.text.length / 4);
+  const { block } = row;
+  if (block?.type === "toolCall") return Math.ceil((block.name.length + JSON.stringify(block.arguments).length) / 4);
+  if (block?.type === "thinking") return Math.ceil(block.thinking.length / 4);
+  if (block?.type === "text") return Math.ceil(block.text.length / 4);
+  return estimateTokens(row.message);
+}
+
+export function renderHistory(rows: readonly Row[], changes?: ReadonlyMap<string, Edit>, summary?: string): AgentMessage[] {
+  const messages: AgentMessage[] = [];
+  const calls = new Set<string>();
+  let assistant: AssistantMessage | undefined;
+  let blocks: AssistantBlock[] = [];
+  let unchanged = true;
+  const flush = () => {
+    if (!assistant) return;
+    messages.push(unchanged && assistant.content.length === blocks.length ? assistant : { ...assistant, content: blocks });
+    assistant = undefined;
+    blocks = [];
+    unchanged = true;
+  };
+
+  for (const row of rows) {
+    if (row.key === "system") continue; // The synthetic index row was never sent by Pi.
+    const change = changes?.get(row.key);
+    const edit = change === undefined ? row.edit : change;
+    if (edit === null) continue;
+    const { message, block } = row;
+    if (message.role === "assistant" && block && row.role !== "SUMMARY" && !edit?.summary) {
+      if (assistant !== message) {
+        flush();
+        assistant = message;
+      }
+      if (edit) {
+        const label = row.role === "THINK" ? "[Thinking] " : row.role === "TOOLCALL" ? "[Tool call] " : "";
+        blocks.push({ type: "text", text: label + edit.text });
+        unchanged = false;
+      } else {
+        blocks.push(block);
+        if (block.type === "toolCall") calls.add(block.id);
+      }
+      continue;
+    }
+    flush();
+    if (!edit) {
+      messages.push(message);
+    } else if (row.role === "SUMMARY" || edit.summary) {
+      messages.push(summaryMessage(edit.text, message.timestamp));
+    } else if (message.role === "user" || message.role === "custom") {
+      messages.push({ ...message, content: edit.text });
+    } else if (message.role === "assistant" || (message.role === "toolResult" && calls.has(message.toolCallId))) {
+      messages.push({ ...message, content: [{ type: "text", text: edit.text }] });
+    } else {
+      messages.push({
+        role: "custom", customType: RECORD_TYPE, content: `[${row.role}]\n${edit.text}`, display: false, timestamp: message.timestamp,
+      });
+    }
+  }
+  flush();
+  if (summary !== undefined) messages.push(summaryMessage(summary, messages.at(-1)?.timestamp ?? 0));
+  return messages;
+}

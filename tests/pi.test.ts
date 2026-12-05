@@ -1,0 +1,162 @@
+/** Exercise reconstruction through Pi's real request hooks with a scripted model. */
+
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync } from "node:fs";
+import { resolve, join } from "node:path";
+import { test } from "node:test";
+import type { TranscriptContext } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import {
+  createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager,
+} from "@earendil-works/pi-coding-agent";
+import contextReconstructor from "../extensions/context-reconstructor/index.ts";
+import { RECORD_TYPE } from "../extensions/context-reconstructor/history.ts";
+
+const LONG_ANSWER = "large evidence ".repeat(600);
+
+async function fixture(automatic: boolean, previous?: SessionManager) {
+  mkdirSync(".temp", { recursive: true });
+  const cwd = previous?.getCwd() ?? mkdtempSync(resolve(".temp", "pi-test-"));
+  const agentDir = join(cwd, "agent");
+  const faux = fauxProvider({ models: [{ id: "editor", contextWindow: 8192, maxTokens: 2048 }] });
+  const settings = SettingsManager.inMemory({
+    compaction: { enabled: automatic, reserveTokens: 6692, keepRecentTokens: 200 },
+    retry: { enabled: false },
+  });
+  const modelRuntime = await ModelRuntime.create({
+    authPath: join(agentDir, "auth.json"), modelsPath: null,
+    modelsStorePath: join(agentDir, "model-cache.json"), refreshOnCreate: false,
+  });
+  modelRuntime.registerNativeProvider(faux.provider);
+  const resourceLoader = new DefaultResourceLoader({
+    cwd, agentDir, settingsManager: settings, extensionFactories: [contextReconstructor],
+    noSkills: true, noContextFiles: true, noThemes: true, noPromptTemplates: true,
+    systemPrompt: "Fixed test instructions.",
+  });
+  await resourceLoader.reload();
+  const manager = previous ?? SessionManager.create(cwd, join(cwd, "sessions"));
+  const { session } = await createAgentSession({
+    cwd, agentDir, modelRuntime, model: faux.getModel(), resourceLoader, sessionManager: manager,
+    settingsManager: settings, noTools: "all",
+  });
+  const errors: unknown[] = [];
+  await session.bindExtensions({ mode: "print", onError: (error) => { errors.push(error); } });
+  return { session, manager, faux, errors };
+}
+
+function userText(context: TranscriptContext): string {
+  return context.messages
+    .filter((message) => message.role === "user")
+    .map((message) => typeof message.content === "string" ? message.content
+      : message.content.map((block) => block.type === "text" ? block.text : "").join(""))
+    .join("\n");
+}
+
+function answerText(context: TranscriptContext): string {
+  return context.messages
+    .filter((message) => message.role === "assistant")
+    .flatMap((message) => message.content)
+    .map((block) => block.type === "text" ? block.text : "").join("\n");
+}
+
+function plan(script: string) {
+  return fauxAssistantMessage(fauxToolCall("reconstruct", { script }));
+}
+
+test("auto threshold injects the hint and sends the edited history in the same request", async () => {
+  const { session, faux, manager, errors } = await fixture(true);
+  try {
+    const requests: TranscriptContext[] = [];
+    faux.setResponses([
+      (context) => { requests.push(context); return fauxAssistantMessage(LONG_ANSWER); },
+      (context) => { requests.push(context); return plan('start #2\ntruncate #2 "short evidence"\nsummary>\nimportant fact'); },
+      (context) => { requests.push(context); return fauxAssistantMessage("finished"); },
+    ]);
+    await session.prompt("original request");
+    await session.prompt("new prompt");
+    assert.equal(faux.getPendingResponseCount(), 0);
+    const hint = userText(requests[1]);
+    assert.match(hint, /#0 SYSTEM \[protected\]/);
+    assert.match(hint, /#1 USER \[\d+ tok\] "original request"/);
+    assert.match(hint, /#2 ASSISTANT \[\d+ tok\] "large evidence/);
+    assert.match(hint, /#3 USER \[protected\]/);
+    assert.deepEqual(requests[1].messages[0].role, "system");
+    assert.deepEqual(requests[2].messages.slice(0, 2), requests[0].messages.slice(0, 2));
+    assert.equal(answerText(requests[2]), "short evidence");
+    assert.match(userText(requests[2]), /new prompt\n\[Context summary\]\nimportant fact/);
+    assert.equal(requests[2].messages.some((m) => m.role === "assistant" && m.stopReason === "toolUse"), false);
+    assert.equal(manager.getBranch().some((entry) => entry.type === "compaction"), false);
+    assert.deepEqual(errors, []);
+  } finally {
+    session.dispose();
+  }
+});
+
+test("manual edits survive restart, reindex summaries, and stay on the branch that owns them", async () => {
+  const first = await fixture(false);
+  let forkPoint: string;
+  try {
+    first.faux.setResponses([
+      fauxAssistantMessage(LONG_ANSWER),
+      plan('start #2\ntruncate #2 "manual evidence"\nsummary>\nfirst summary'),
+    ]);
+    await first.session.prompt("initial request");
+    forkPoint = first.manager.getLeafId()!;
+    await first.session.prompt("/reconstruct focus on evidence");
+    assert.equal(first.faux.getPendingResponseCount(), 0);
+    assert.equal(first.manager.getBranch().filter((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE).length, 1);
+    assert.deepEqual(first.errors, []);
+  } finally {
+    first.session.dispose();
+  }
+
+  const reloaded = SessionManager.open(first.manager.getSessionFile()!, join(first.manager.getCwd(), "sessions"));
+  const { session, faux, manager, errors } = await fixture(false, reloaded);
+  try {
+    const requests: TranscriptContext[] = [];
+    faux.setResponses([
+      (context) => { requests.push(context); return plan("start #3\ndrop #3"); },
+      (context) => { requests.push(context); return fauxAssistantMessage("on the edited branch"); },
+      (context) => { requests.push(context); return fauxAssistantMessage("on the original branch"); },
+    ]);
+    await session.prompt("/reconstruct");
+    await session.prompt("continue here");
+    await session.navigateTree(forkPoint);
+    await session.prompt("continue there");
+
+    assert.match(userText(requests[0]), /#3 SUMMARY \[\d+ tok\] "first summary"/);
+    assert.doesNotMatch(userText(requests[1]), /first summary/);
+    assert.equal(answerText(requests[1]), "manual evidence");
+    assert.equal(answerText(requests[2]), LONG_ANSWER);
+    assert.equal(manager.getBranch().some((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE), false);
+    assert.deepEqual(errors, []);
+  } finally {
+    session.dispose();
+  }
+});
+
+test("discard an in-flight plan when the active branch changes", async () => {
+  const { session, faux, manager, errors } = await fixture(false);
+  try {
+    faux.setResponses([fauxAssistantMessage("first answer"), fauxAssistantMessage("second answer")]);
+    await session.prompt("first request");
+    const original = manager.getLeafId()!;
+    await session.prompt("second request");
+
+    let start!: () => void;
+    const started = new Promise<void>((resolveStart) => { start = resolveStart; });
+    let finish!: (message: ReturnType<typeof plan>) => void;
+    const delayed = new Promise<ReturnType<typeof plan>>((resolveResponse) => { finish = resolveResponse; });
+    faux.setResponses([() => { start(); return delayed; }]);
+    const reconstruction = session.prompt("/reconstruct");
+    await started;
+    await session.navigateTree(original);
+    finish(plan("start #1\ndrop #1"));
+    await reconstruction;
+
+    assert.equal(manager.getEntries().some((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE), false);
+    assert.deepEqual(errors, []);
+  } finally {
+    session.dispose();
+  }
+});
