@@ -20,11 +20,11 @@ While the extension is loaded, use `/reconstruct` in place of `/compact`. If a p
 
 ## How edits work
 
-For each reconstruction, the model sees an ordered index of roles, estimated token counts, and short previews. A dedicated `reconstruct` call returns instructions like these:
+For each reconstruction, the model sees roles, estimated token counts, and previews of up to 128 UTF-8 bytes per entry. Index numbers are temporary and may change after reconstruction. A dedicated `reconstruct` call returns instructions like these:
 
 ```text
 start #3
-truncate #3~4
+truncate #3~4 1000
 truncate #5 "Verified the new cache key."
 drop #6
 keep #7~8
@@ -33,7 +33,7 @@ The next step is to test the resumed session.
 ```
 
 - `start` preserves every earlier entry exactly, giving the provider a stable prefix for prompt caching.
-- `keep` retains the original entry. `truncate` without text keeps only its opening stub. Quoted text replaces one entry or turns a whole range into one summary. `drop` removes the selected entries.
+- `keep` retains the original entry. `truncate` retains the first 128 UTF-8 bytes of each entry by default. Append a nonnegative integer to set the byte limit per entry. The truncation marker is separate from that limit. Quoted text replaces one entry or turns a whole range into one summary. `drop` removes the selected entries.
 - `summary>` appends a multiline summary. Previous summaries appear in the next index and can be edited again.
 
 If the model omits a valid `start` line, the extension asks for a corrected plan once. Protected entries, unmentioned entries, and invalid edits stay intact. Tool edits that would leave an invalid call/result exchange also stay intact. Automatic reconstruction protects the latest user message and applies only edits that reduce the estimated context size.

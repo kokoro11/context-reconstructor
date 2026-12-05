@@ -6,6 +6,7 @@ export interface Instruction {
   to: number;
   range: boolean;
   text?: string;
+  bytes?: number;
 }
 
 interface Script {
@@ -16,7 +17,7 @@ interface Script {
 
 const INVALID_EDITS = "Skipped invalid, conflicting, or protected edits.";
 const START = /^start[ \t]+#(\d+)$/;
-const EDIT = /^(keep|truncate|drop)[ \t]+#(\d+)(?:~(\d+))?(?:[ \t]+("(?:[^"\\]|\\.)*"))?$/;
+const EDIT = /^(keep|truncate|drop)[ \t]+#(\d+)(?:~(\d+))?(?:[ \t]+(?:("(?:[^"\\]|\\.)*")|(\d+)))?$/;
 const SCRIPT_OPENING = /^(?:(?:start|keep|truncate|drop)[ \t]+#\d+|summary>$)/;
 const EXTRA_RANGE_HASH = /^(?:keep|truncate|drop)[ \t]+#\d+~#\d+/;
 
@@ -73,12 +74,14 @@ export function parseScript(
       skipped ??= INVALID_EDITS;
       continue;
     }
+    const bytes = match[5] === undefined ? undefined : Number(match[5]);
+    if ((op !== "truncate" && (match[4] !== undefined || bytes !== undefined)) ||
+        (bytes !== undefined && !Number.isSafeInteger(bytes))) {
+      skipped ??= INVALID_EDITS;
+      continue;
+    }
     let text: string | undefined;
     if (match[4] !== undefined) {
-      if (op !== "truncate") {
-        skipped ??= INVALID_EDITS;
-        continue;
-      }
       try {
         text = JSON.parse(match[4]) as string;
       } catch {
@@ -86,7 +89,7 @@ export function parseScript(
         continue;
       }
     }
-    candidates.push({ op, from, to, range: match[3] !== undefined, text });
+    candidates.push({ op, from, to, range: match[3] !== undefined, text, bytes });
   }
 
   // All instructions in an overlapping cluster fall back to keep.

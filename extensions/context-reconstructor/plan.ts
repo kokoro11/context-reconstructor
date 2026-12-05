@@ -1,17 +1,18 @@
 /** Resolve script instructions into sparse edits, keeping tool exchanges replayable. */
 
 import { rowHead, type Edit, type RecordData, type Row } from "./history.ts";
+import { DEFAULT_PREFIX_BYTES, utf8Prefix } from "./prefix.ts";
 import { parseScript } from "./script.ts";
 
-const STUB_LENGTH = 160;
 const MARKER = "...[TRUNCATED]";
 
-function stub(row: Row): string {
-  const source = rowHead(row, STUB_LENGTH + 1);
-  const head = source.endsWith(MARKER) ? source.slice(0, -MARKER.length) : source;
-  // Avoid bisecting a surrogate pair at the cut.
-  const end = /[\uD800-\uDBFF]/.test(head.charAt(STUB_LENGTH - 1)) ? STUB_LENGTH - 1 : STUB_LENGTH;
-  return head.slice(0, end) + MARKER;
+function stub(row: Row, bytes: number): string {
+  const previous = row.edit?.text;
+  // Exclude the old marker before clipping so a second truncation cannot retain half of it.
+  const source = previous?.endsWith(MARKER)
+    ? previous.slice(0, Math.min(bytes + 1, previous.length - MARKER.length))
+    : rowHead(row, bytes + 1);
+  return utf8Prefix(source, bytes) + MARKER;
 }
 
 interface Span {
@@ -90,13 +91,13 @@ export function resolvePlan(
   const { instructions, summary, skipped } = parsed;
   const edits = new Map<string, Edit>();
   let reverted = false;
-  for (const { op, from, to, range, text } of instructions) {
+  for (const { op, from, to, range, text, bytes } of instructions) {
     for (let i = from; i <= to; i++) {
       const row = rows[i];
       if (op === "drop" || (text !== undefined && i !== from)) {
         edits.set(row.key, null);
       } else {
-        const replacement = text ?? stub(row);
+        const replacement = text ?? stub(row, bytes ?? DEFAULT_PREFIX_BYTES);
         edits.set(row.key, (text !== undefined && range) || row.role === "SUMMARY"
           ? { text: replacement, summary: true }
           : { text: replacement });

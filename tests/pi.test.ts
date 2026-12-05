@@ -84,8 +84,9 @@ test("auto threshold injects the hint and sends the edited history in the same r
   const { session, faux, manager, errors, chat } = await fixture(true);
   try {
     const requests: TranscriptContext[] = [];
+    const longAnswer = "large evidence " + "🦉".repeat(5000);
     faux.setResponses([
-      (context) => { requests.push(context); return fauxAssistantMessage(LONG_ANSWER); },
+      (context) => { requests.push(context); return fauxAssistantMessage(longAnswer); },
       (context) => { requests.push(context); return plan('start #2\ntruncate #2 "short evidence"\nsummary>\nimportant fact'); },
       (context) => { requests.push(context); return fauxAssistantMessage("finished"); },
     ]);
@@ -95,7 +96,9 @@ test("auto threshold injects the hint and sends the edited history in the same r
     const hint = userText(requests[1]);
     assert.match(hint, /#0 SYSTEM \[protected\]/);
     assert.match(hint, /#1 USER \[\d+ tok\] "original request"/);
-    assert.match(hint, /#2 ASSISTANT \[\d+ tok\] "large evidence/);
+    const preview = /^#2 ASSISTANT \[\d+ tok\] (".*")$/m.exec(hint)?.[1];
+    assert.ok(preview);
+    assert.equal(JSON.parse(preview), "large evidence " + "🦉".repeat(28) + "...");
     assert.match(hint, /#3 USER \[protected\]/);
     assert.deepEqual(requests[1].messages[0].role, "system");
     assert.deepEqual(requests[2].messages.slice(0, 2), requests[0].messages.slice(0, 2));

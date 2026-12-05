@@ -49,13 +49,35 @@ test("replays prefix, paired stubs, JSON replacements, and a multiline tail summ
   assert.equal(rendered[2].content[0], rows[2].block);
   assert.match(rendered[2].content[1].type === "text" ? rendered[2].content[1].text : "", /\[Tool call\] example .*\.{3}\[TRUNCATED\]$/);
   assert.equal(rendered[3].role, "custom");
-  assert.equal(rendered[3].content, `[TOOLRESULT]\n${"🦉".repeat(80)}...[TRUNCATED]`);
+  assert.equal(rendered[3].content, `[TOOLRESULT]\n${"🦉".repeat(32)}...[TRUNCATED]`);
   assert.equal(rendered[4].role, "assistant");
   assert.deepEqual(rendered[4].content, [{ type: "text", text: 'answer "ok"\nnext' }]);
   assert.equal(rendered[5], messages[5]);
   assert.equal(rendered[6].role, "custom");
   assert.equal(rendered[6].content, "[Context summary]\nfirst line\nsecond line");
   assert.deepEqual(session.buildSessionProjection().messages, messages);
+});
+
+test("a numeric truncation keeps that many UTF-8 bytes from each indexed entry", () => {
+  const session = SessionManager.inMemory(process.cwd());
+  session.appendMessage({ role: "user", timestamp: 1, content: "a".repeat(1100) });
+  session.appendMessage(fauxAssistantMessage("x" + "🦉".repeat(300)));
+  const rows = indexHistory(session.buildSessionProjection());
+  const record = resolveEdits("start #1\ntruncate #1~2 1000", rows);
+  const rendered = renderHistory(rows, new Map(record.edits));
+  assert.equal(rendered[0].role, "user");
+  assert.equal(rendered[1].role, "assistant");
+  assert.equal(rendered[0].content, "a".repeat(1000) + "...[TRUNCATED]");
+  assert.deepEqual(rendered[1].content, [{ type: "text", text: "x" + "🦉".repeat(249) + "...[TRUNCATED]" }]);
+
+  session.appendCustomEntry(RECORD_TYPE, record);
+  const after = indexHistory(session.buildSessionProjection());
+  const again = resolveEdits("start #1\ntruncate #1 1004\ntruncate #2 0", after);
+  const rerendered = renderHistory(after, new Map(again.edits));
+  assert.equal(rerendered[0].role, "user");
+  assert.equal(rerendered[1].role, "assistant");
+  assert.equal(rerendered[0].content, rendered[0].content);
+  assert.deepEqual(rerendered[1].content, [{ type: "text", text: "...[TRUNCATED]" }]);
 });
 
 test("range replacements occupy the first slot, and prior summaries can be changed or dropped", () => {
@@ -95,6 +117,9 @@ test("malformed, conflicting, protected, and out-of-range directives keep their 
   assert.ok("reason" in badRange);
   assert.match(badRange.reason, /#A~B/);
   assert.equal(badRange.repair, undefined);
+  for (const op of ["truncate #5 -1", "truncate #5 1.5", "truncate #5 9007199254740992", "drop #5 10"]) {
+    assert.ok("reason" in resolvePlan(`start #5\n${op}`, rows), op);
+  }
 });
 
 test("invalid tool edits preserve both sides without discarding unrelated edits", () => {
