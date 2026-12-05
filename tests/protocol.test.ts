@@ -143,18 +143,39 @@ test("range replacements occupy the first slot, and prior summaries can be chang
   assert.equal(indexHistory(session.buildSessionProjection())?.some((row) => row.role === "SUMMARY"), false);
 });
 
+test("drop_all_think defaults to 128 tokens and accepts a per-block token limit", () => {
+  const session = SessionManager.inMemory(process.cwd());
+  session.appendMessage(fauxAssistantMessage([
+    fauxThinking("a".repeat(512)),
+    fauxThinking("b".repeat(513)),
+    fauxThinking("c".repeat(600)),
+    fauxThinking("d".repeat(601)),
+    fauxText("visible answer"),
+  ]));
+  const rows = indexHistory(session.buildSessionProjection());
+  assert.deepEqual(resolveEdits("start #2\ndrop_all_think", rows).edits, [
+    [rows[2].key, null], [rows[3].key, null], [rows[4].key, null],
+  ]);
+  assert.deepEqual(resolveEdits("start #4\ndrop_all_think 150", rows).edits, [[rows[4].key, null]]);
+  for (const limit of ["-1", "1.5", "9007199254740992"]) {
+    assert.ok("reason" in resolvePlan(`start #1\ndrop_all_think ${limit}`, rows));
+  }
+  const conflict = resolveEdits("start #1\ndrop_all_think\ndrop_all_think 150\ndrop #5", rows);
+  assert.deepEqual(conflict.edits, [[rows[5].key, null]]);
+});
+
 test("drop_all_think preserves explicit summaries, the prefix, and intact tool exchanges", () => {
   const session = history();
   session.appendMessage(fauxAssistantMessage([fauxThinking("more thoughts"), fauxText("second answer")]));
   session.appendMessage(fauxAssistantMessage([fauxThinking("thoughts without an answer")]));
   const projection = session.buildSessionProjection();
   const rows = indexHistory(projection);
-  const tooLate = resolvePlan("start #3\ndrop_all_think", rows);
+  const tooLate = resolvePlan("start #3\ndrop_all_think 0", rows);
   assert.ok("reason" in tooLate);
   assert.equal(tooLate.retry, "rewrite");
   assert.match(tooLate.reason, /at or before #2/);
 
-  const plan = resolveEdits('start #2\nkeep #2\ntruncate #7 "short thoughts"\ndrop_all_think', rows);
+  const plan = resolveEdits('start #2\nkeep #2\ntruncate #7 "short thoughts"\ndrop_all_think 0', rows);
   session.appendCustomEntry(RECORD_TYPE, plan);
   const updated = indexHistory(session.buildSessionProjection());
   assert.deepEqual(updated.map((row) => row.role), [
@@ -185,7 +206,7 @@ test("drop_all_think requests a new plan when signed thinking is tied to a nativ
     content: [{ type: "text", text: "result" }],
   });
   const rows = indexHistory(session.buildSessionProjection());
-  const unsafe = resolvePlan("start #2\ndrop_all_think", rows);
+  const unsafe = resolvePlan("start #2\ndrop_all_think 0", rows);
   assert.ok("reason" in unsafe);
   assert.equal(unsafe.retry, "rewrite");
   assert.match(unsafe.reason, /tool exchange/);
@@ -193,7 +214,7 @@ test("drop_all_think requests a new plan when signed thinking is tied to a nativ
   assert.ok("reason" in threshold);
   assert.match(threshold.reason, /tool exchange/);
 
-  const plan = resolveEdits("start #2\ndrop_all_think\ndrop #3~4", rows);
+  const plan = resolveEdits("start #2\ndrop_all_think 0\ndrop #3~4", rows);
   assert.deepEqual(renderHistory(rows, new Map(plan.edits)), [rows[1].message]);
 });
 

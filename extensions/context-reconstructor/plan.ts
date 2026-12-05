@@ -6,8 +6,8 @@ import { parseScript, type PlanRejection } from "./script.ts";
 
 const MARKER = "...[TRUNCATED]";
 
-function isMutableThink(row: Row): boolean {
-  return row.role === "THINK" && !row.protected;
+function exceedsThinkLimit(row: Row, limit: number): boolean {
+  return row.role === "THINK" && !row.protected && rowTokens(row) > limit;
 }
 
 function stub(row: Row, bytes: number): string {
@@ -92,11 +92,7 @@ export function resolvePlan(
 ): { record: RecordData } | PlanRejection {
   const parsed = parseScript(source, rows);
   if ("reason" in parsed) return parsed;
-  const { start, instructions, dropAllThink, summary, skipped } = parsed;
-  const firstThink = dropAllThink ? rows.findIndex(isMutableThink) : -1;
-  if (firstThink !== -1 && firstThink < start) {
-    return { reason: `To drop all THINK entries, place start at or before #${firstThink}.`, retry: "rewrite" };
-  }
+  const { start, instructions, dropThinkLimit, summary, skipped } = parsed;
   const edits = new Map<string, Edit>();
   let reverted = false;
   for (const { op, from, to, range, text, limit } of instructions) {
@@ -107,7 +103,7 @@ export function resolvePlan(
       } else if (text !== undefined) {
         edits.set(row.key, range || row.role === "SUMMARY" || row.role === "THINK" ? { text, summary: true } : { text });
       } else if (row.role === "THINK") {
-        if (rowTokens(row) > (limit ?? DEFAULT_THINK_TOKENS)) edits.set(row.key, null);
+        if (exceedsThinkLimit(row, limit ?? DEFAULT_THINK_TOKENS)) edits.set(row.key, null);
       } else {
         const text = stub(row, limit ?? DEFAULT_PREFIX_BYTES);
         edits.set(row.key, row.role === "SUMMARY" ? { text, summary: true } : { text });
@@ -115,11 +111,15 @@ export function resolvePlan(
     }
   }
 
-  if (firstThink !== -1) {
-    for (let i = firstThink; i < rows.length; i++) {
+  if (dropThinkLimit !== undefined) {
+    for (let i = 0; i < rows.length; i++) {
       const row = rows[i];
+      if (!exceedsThinkLimit(row, dropThinkLimit)) continue;
+      if (i < start) {
+        return { reason: `For drop_all_think ${dropThinkLimit}, place start at or before #${i}.`, retry: "rewrite" };
+      }
       // Explicit summaries replace THINK rows, so they survive bulk removal.
-      if (isMutableThink(row) && !edits.get(row.key)?.summary) edits.set(row.key, null);
+      if (!edits.get(row.key)?.summary) edits.set(row.key, null);
     }
   }
 
@@ -141,9 +141,10 @@ export function resolvePlan(
       }
     }
   }
-  if (firstThink !== -1 && reverted && rows.some((row) => isMutableThink(row) && !edits.has(row.key))) {
+  if (dropThinkLimit !== undefined && reverted &&
+      rows.some((row) => exceedsThinkLimit(row, dropThinkLimit) && !edits.has(row.key))) {
     return {
-      reason: "Dropping all THINK entries would break a tool exchange. Omit drop_all_think or edit its calls and results together.",
+      reason: "drop_all_think would break a tool exchange. Adjust the limit, omit the directive, or edit the affected calls and results together.",
       retry: "rewrite",
     };
   }

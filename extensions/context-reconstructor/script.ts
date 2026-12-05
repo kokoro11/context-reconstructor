@@ -1,5 +1,7 @@
 /** Parse Edit-Script into disjoint, protected-prefix-aware instructions. */
 
+import { DEFAULT_THINK_TOKENS } from "./prefix.ts";
+
 export interface Instruction {
   op: "keep" | "truncate" | "drop";
   from: number;
@@ -12,7 +14,7 @@ export interface Instruction {
 interface Script {
   start: number;
   instructions: Instruction[];
-  dropAllThink: boolean;
+  dropThinkLimit?: number;
   summary?: string;
   skipped?: string;
 }
@@ -27,7 +29,8 @@ export const REJECT_MARKER = "<<<fail_current_reconstruct>>>";
 const INVALID_EDITS = "Skipped invalid, conflicting, or protected edits.";
 const START = /^start[ \t]+#(\d+)$/;
 const EDIT = /^(keep|truncate|drop)[ \t]+#(\d+)(?:~(\d+))?(?:[ \t]+(?:("(?:[^"\\]|\\.)*")|(\d+)))?$/;
-const SCRIPT_OPENING = /^(?:(?:start|keep|truncate|drop)[ \t]+#\d+|(?:summary>|drop_all_think)$)/;
+const DROP_ALL_THINK = /^drop_all_think(?:[ \t]+(\d+))?$/;
+const SCRIPT_OPENING = /^(?:(?:start|keep|truncate|drop)[ \t]+#\d+|summary>$)/;
 const EXTRA_RANGE_HASH = /^(?:keep|truncate|drop)[ \t]+#\d+~#\d+/;
 
 export function extractTextScript(text: string): string | undefined {
@@ -36,8 +39,8 @@ export function extractTextScript(text: string): string | undefined {
   const script = (fenced?.[1] ?? payload).trimStart();
   if (script.includes(REJECT_MARKER)) return script;
   const newline = script.indexOf("\n");
-  const firstLine = newline === -1 ? script : script.slice(0, newline);
-  return SCRIPT_OPENING.test(firstLine.trimEnd()) ? script : undefined;
+  const firstLine = (newline === -1 ? script : script.slice(0, newline)).trimEnd();
+  return SCRIPT_OPENING.test(firstLine) || DROP_ALL_THINK.test(firstLine) ? script : undefined;
 }
 
 export function parseScript(
@@ -60,7 +63,7 @@ export function parseScript(
   }
 
   const candidates: Instruction[] = [];
-  let dropAllThink = false;
+  let dropThinkLimit: number | null | undefined;
   let summary: string | undefined;
   let skipped: string | undefined;
   for (let i = first + 1; i < lines.length; i++) {
@@ -72,8 +75,16 @@ export function parseScript(
       else skipped ??= INVALID_EDITS;
       break;
     }
-    if (line === "drop_all_think") {
-      dropAllThink = true;
+    const dropThink = DROP_ALL_THINK.exec(line);
+    if (dropThink) {
+      const limit = dropThink[1] === undefined ? DEFAULT_THINK_TOKENS : Number(dropThink[1]);
+      if (!Number.isSafeInteger(limit)) skipped ??= INVALID_EDITS;
+      else if (dropThinkLimit === undefined || dropThinkLimit === limit) dropThinkLimit = limit;
+      else {
+        // Conflicting caps leave bulk removal disabled for this script.
+        dropThinkLimit = null;
+        skipped ??= INVALID_EDITS;
+      }
       continue;
     }
     // An ambiguous prefix invalidates the script, including its summary.
@@ -123,5 +134,5 @@ export function parseScript(
     else if (instruction.op !== "keep") instructions.push(instruction);
     i = j;
   }
-  return { start, instructions, dropAllThink, summary, skipped };
+  return { start, instructions, dropThinkLimit: dropThinkLimit ?? undefined, summary, skipped };
 }
