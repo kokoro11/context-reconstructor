@@ -19,12 +19,12 @@ export function toolSpans(rows: readonly Row[], edits: ReadonlyMap<string, Edit>
     }
     const from = i;
     const calls = new Map<string, { index: number; result?: number }>();
-    let changedSignedThinking = -1;
+    let changedSignedThinking = false;
     while (i < rows.length && rows[i].message === assistant) {
       const { key, block, edit, detached } = rows[i];
       if (block?.type === "toolCall" && !edit && !detached) calls.set(block.id, { index: i });
       if (block?.type === "thinking" && block.thinkingSignature && !edit && edits.has(key)) {
-        changedSignedThinking = i;
+        changedSignedThinking = true;
       }
       i++;
     }
@@ -63,30 +63,31 @@ export function toolSpans(rows: readonly Row[], edits: ReadonlyMap<string, Edit>
       }
     }
 
-    // If a historical result or summary would split a parallel batch, send the
-    // remaining pairs as history too. This keeps their content and order intact.
-    if (firstNativeCall !== -1) {
+    // A native batch requires its signed thinking and uninterrupted results.
+    // If either changes, replay the surviving pairs as history in the same order.
+    let detachBatch = changedSignedThinking;
+    if (!detachBatch && firstNativeCall !== -1) {
       for (let j = firstNativeCall + 1; j < lastNativeResult; j++) {
         const row = rows[j];
         const edit = edits.get(row.key);
         if (edit === null) continue;
         if (row.role === "SUMMARY" || edit?.summary ||
             (row.message.role === "toolResult" && (row.detached || detached?.has(j)))) {
-          for (const { index, result } of calls.values()) {
-            if (edits.has(rows[index].key) || detached?.has(index)) continue;
-            detach(index);
-            if (result !== undefined) detach(result);
-          }
-          firstNativeCall = -1;
+          detachBatch = true;
           break;
         }
       }
     }
+    if (detachBatch) {
+      for (const { index, result } of calls.values()) {
+        if (edits.has(rows[index].key) || detached?.has(index)) continue;
+        detach(index);
+        if (result !== undefined) detach(result);
+      }
+    }
 
     let issue: string | undefined;
-    if (firstNativeCall !== -1 && changedSignedThinking !== -1) {
-      issue = `signed THINK #${changedSignedThinking} is required by TOOLCALL #${firstNativeCall}.`;
-    } else if (detached) {
+    if (detached) {
       for (const index of detached) {
         if (index < start || rows[index].protected) {
           issue = `#${index} ${rows[index].role} would need to be sent as history. Set start at or before #${index} if it is editable.`;

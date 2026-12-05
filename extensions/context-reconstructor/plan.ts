@@ -87,7 +87,7 @@ export function resolvePlan(
           const row = rows[j];
           if (dropThinkLimit !== undefined && edits.get(row.key) === null && exceedsThinkLimit(row, dropThinkLimit)) {
             return {
-              reason: `drop_all_think would break a tool exchange: ${issue} Keep the affected THINK block, raise the limit, or edit its calls and results together.`,
+              reason: `drop_all_think would break a tool exchange: ${issue} Alternatively, keep the affected THINK block or raise the limit.`,
               retry: "rewrite",
             };
           }

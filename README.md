@@ -70,6 +70,6 @@ On providers that support freeform tools, the model sends the script as raw text
 - `summary>` appends a multiline summary. Previous summaries appear in the next index and can be edited again.
 - `<<<fail_current_reconstruct>>>` anywhere in the script, including in a replacement or summary, rejects the entire draft and asks for a fresh plan with the history index.
 
-You can drop a call or its result separately. The surviving entry keeps its content and is sent as ordinary history. To drop just the result, put `start` at or before the call so the extension can change how it is sent.
+You can drop a call, its result, or linked signed thinking separately. The surviving calls and results keep their content and are sent as ordinary history. Put `start` at or before any call whose format needs to change.
 
 Unlisted entries stay intact unless `drop_all_think` applies. Protected entries stay intact. Automatic reconstruction protects the latest user message and applies only edits that reduce the estimated context size.

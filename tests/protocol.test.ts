@@ -172,7 +172,7 @@ test("the last valid drop_all_think limit applies from start, with keep and summ
   assert.deepEqual(conflicting.edits, [[rows[8].key, null]]);
 });
 
-test("signed THINK can be removed only with the native tool exchange it supports", () => {
+test("bulk removal of signed THINK preserves its tool exchange as ordinary history", () => {
   const session = SessionManager.inMemory(process.cwd());
   session.appendMessage({ role: "user", timestamp: 1, content: "invoke the tool" });
   session.appendMessage(fauxAssistantMessage([
@@ -184,17 +184,6 @@ test("signed THINK can be removed only with the native tool exchange it supports
     content: [{ type: "text", text: "result" }],
   });
   const rows = indexHistory(session.buildSessionProjection());
-  const threshold = resolvePlan("start #2\ntruncate #2 0", rows);
-  assert.ok("reason" in threshold);
-  assert.match(threshold.reason, /tool exchange/);
-  const bulk = resolvePlan("start #2\ndrop_all_think 0", rows);
-  assert.ok("reason" in bulk);
-  assert.equal(bulk.retry, "rewrite");
-  assert.match(bulk.reason, /tool exchange/);
-  const quoted = resolvePlan('start #2\ntruncate #2 "Verified the result."', rows);
-  assert.ok("reason" in quoted);
-  assert.match(quoted.reason, /tool exchange/);
-
   const kept = resolveEdits("start #4\ndrop #4\nsummary>\nTool work remains.", rows);
   assert.deepEqual(kept.edits, []);
   assert.match(kept.warning ?? "", /Set start at or before #3/);
@@ -208,6 +197,16 @@ test("signed THINK can be removed only with the native tool exchange it supports
   assert.equal(user, rows[1].message);
   assert.equal(summary.role, "custom");
   assert.equal(summary.content, "[Context summary]\nVerified the result.");
+
+  session.appendCustomEntry(RECORD_TYPE, resolveEdits("start #2\ndrop_all_think 0", rows));
+  const updated = indexHistory(session.buildSessionProjection());
+  assert.deepEqual(updated.map((row) => row.role), ["SYSTEM", "USER", "TOOLCALL", "TOOLRESULT"]);
+  const [originalUser, call, result] = renderHistory(updated);
+  assert.equal(originalUser, rows[1].message);
+  assert.equal(call.role, "assistant");
+  assert.deepEqual(call.content, [fauxText("[Tool call] example {}")]);
+  assert.equal(result.role, "custom");
+  assert.deepEqual(result.content, [fauxText("[Tool result: example]\n"), fauxText("result")]);
 });
 
 test("the rejection marker discards the entire draft wherever it occurs", () => {
