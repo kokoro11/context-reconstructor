@@ -152,24 +152,22 @@ test("removed operations leave their targets intact and unrelated valid edits st
   }
 });
 
-test("the last valid numeric drop_all_think limit applies per block and preserves summaries", () => {
+test("the last valid drop_all_think limit applies from start, with keep and summary overrides", () => {
   const session = history();
   session.appendMessage(fauxAssistantMessage([
-    fauxThinking("a".repeat(12)), fauxThinking("b".repeat(13)), fauxThinking("c".repeat(16)),
+    fauxThinking("a".repeat(16)), fauxThinking("b".repeat(13)), fauxThinking("c".repeat(16)),
+    fauxThinking("d".repeat(16)), fauxThinking("e".repeat(16)), fauxThinking("f".repeat(12)),
   ]));
   const rows = indexHistory(session.buildSessionProjection());
   const plan = resolveEdits([
-    "start #7", "keep #8", 'truncate #9 "Keep this finding."', "drop_all_think 0",
-    "drop_all_think 3", "drop_all_think",
+    "start #8", "drop_all_think 0", "keep #9~10", 'truncate #11 "Keep this finding."',
+    "drop_all_think 3", "drop_all_think 9007199254740992", "drop_all_think",
   ].join("\n"), rows);
   assert.deepEqual(new Map(plan.edits), new Map([
-    [rows[8].key, null], [rows[9].key, { text: "Keep this finding.", summary: true }],
+    [rows[8].key, null], [rows[11].key, { text: "Keep this finding.", summary: true }],
   ]));
-
-  const tooLate = resolvePlan("start #7\ndrop_all_think 0", rows);
-  assert.ok("reason" in tooLate);
-  assert.equal(tooLate.retry, "rewrite");
-  assert.match(tooLate.reason, /at or before #2/);
+  const conflicting = resolveEdits("start #8\ndrop_all_think 3\ndrop #9~11\nkeep #9", rows);
+  assert.deepEqual(conflicting.edits, [[rows[8].key, null]]);
 });
 
 test("signed THINK can be removed only with the native tool exchange it supports", () => {
@@ -191,6 +189,10 @@ test("signed THINK can be removed only with the native tool exchange it supports
   assert.ok("reason" in bulk);
   assert.equal(bulk.retry, "rewrite");
   assert.match(bulk.reason, /tool exchange/);
+
+  const kept = resolveEdits("start #2\ndrop_all_think 0\nkeep #2\ndrop #3\nsummary>\nTool work remains.", rows);
+  assert.deepEqual(kept.edits, []);
+  assert.equal(kept.summary, "Tool work remains.");
 
   const plan = resolveEdits("start #2\ndrop #2~4", rows);
   assert.deepEqual(renderHistory(rows, new Map(plan.edits)), [rows[1].message]);

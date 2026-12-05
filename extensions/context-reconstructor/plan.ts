@@ -94,9 +94,22 @@ export function resolvePlan(
   if ("reason" in parsed) return parsed;
   const { start, instructions, dropThinkLimit, summary, skipped } = parsed;
   const edits = new Map<string, Edit>();
+  let next = start;
+  const dropThinkingBefore = (end: number) => {
+    if (dropThinkLimit === undefined) return;
+    for (let i = next; i < end; i++) {
+      const row = rows[i];
+      if (exceedsThinkLimit(row, dropThinkLimit)) edits.set(row.key, null);
+    }
+  };
   let reverted = false;
   for (const instruction of instructions) {
     const { op, from, to } = instruction;
+    // Apply the bulk limit between explicit ranges. Keep and quoted replacements
+    // take precedence; numeric truncation can lower the limit for its own range.
+    dropThinkingBefore(from);
+    next = to + 1;
+    if (op === "keep") continue;
     for (let i = from; i <= to; i++) {
       const row = rows[i];
       if (op === "drop" || (op === "replace" && i !== from)) {
@@ -105,31 +118,22 @@ export function resolvePlan(
         const { text, range } = instruction;
         edits.set(row.key, range || row.role === "SUMMARY" || row.role === "THINK" ? { text, summary: true } : { text });
       } else if (row.role === "THINK") {
-        if (rowTokens(row) > instruction.limit) edits.set(row.key, null);
+        if (rowTokens(row) > Math.min(instruction.limit, dropThinkLimit ?? instruction.limit)) edits.set(row.key, null);
       } else {
         const text = stub(row, instruction.limit);
         edits.set(row.key, row.role === "SUMMARY" ? { text, summary: true } : { text });
       }
     }
   }
-
-  if (dropThinkLimit !== undefined) {
-    for (let i = 0; i < rows.length; i++) {
-      const row = rows[i];
-      if (!exceedsThinkLimit(row, dropThinkLimit)) continue;
-      if (i < start) {
-        return { reason: `For drop_all_think ${dropThinkLimit}, place start at or before #${i}.`, retry: "rewrite" };
-      }
-      // Explicit summaries replace THINK rows, so they survive bulk removal.
-      if (!edits.get(row.key)?.summary) edits.set(row.key, null);
-    }
-  }
+  dropThinkingBefore(rows.length);
 
   if (edits.size) {
     // A range is atomic, even if it touches several tool batches. Roll back the
     // connected group of ranges and batches when any exchange would be broken.
     const spans = toolSpans(rows, edits);
-    for (const { from, to } of instructions) spans.push({ from, to, invalid: false });
+    for (const { op, from, to } of instructions) {
+      if (op !== "keep") spans.push({ from, to, invalid: false });
+    }
     spans.sort((a, b) => a.from - b.from);
     for (let i = 0; i < spans.length;) {
       const { from } = spans[i];
@@ -139,16 +143,18 @@ export function resolvePlan(
         if (spans[i++].invalid) invalid = true;
       }
       if (invalid) {
-        for (let j = from; j <= to; j++) if (edits.delete(rows[j].key)) reverted = true;
+        for (let j = from; j <= to; j++) {
+          const row = rows[j];
+          if (dropThinkLimit !== undefined && edits.get(row.key) === null && exceedsThinkLimit(row, dropThinkLimit)) {
+            return {
+              reason: "drop_all_think would break a tool exchange. Keep the affected THINK block, raise the limit, or edit its calls and results together.",
+              retry: "rewrite",
+            };
+          }
+          if (edits.delete(row.key)) reverted = true;
+        }
       }
     }
-  }
-  if (dropThinkLimit !== undefined && reverted &&
-      rows.some((row) => exceedsThinkLimit(row, dropThinkLimit) && !edits.has(row.key))) {
-    return {
-      reason: "drop_all_think would break a tool exchange. Adjust the limit, omit the directive, or edit the affected calls and results together.",
-      retry: "rewrite",
-    };
   }
   if (edits.size || summary) return { record: { version: 1, edits: [...edits], summary } };
   if (reverted) return { reason: "Skipped changes that would break a tool exchange." };

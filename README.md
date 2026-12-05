@@ -34,10 +34,10 @@ The next step is to test the resumed session.
 
 - `start` preserves every earlier entry exactly, giving the provider a stable prefix for prompt caching.
 - `keep` retains the original entry, and `drop` removes the selected entries.
-- `drop_all_think n` removes unprotected `THINK` blocks above `n` tokens. It requires a nonnegative integer. Only the last valid `drop_all_think` line takes effect. Set `start` at or before the first affected block. Explicit summary replacements survive.
+- `drop_all_think n` removes unprotected `THINK` blocks above `n` tokens from the `start` index onward. Use a nonnegative integer. Only the last valid line takes effect. `keep` and quoted summary replacements take precedence.
 - `truncate` requires a nonnegative integer or quoted text. A number sets the UTF-8 byte limit for each entry, excluding the truncation marker. Quoted text replaces one entry or turns a whole range into one summary.
 - `THINK` entries stay whole. Numeric `truncate` drops a `THINK` entry when its indexed token count exceeds the specified limit, including within a range. Quoted `truncate` replaces even a single `THINK` entry with a `SUMMARY`. An opaque `THINK` entry shows a preview only if the provider supplies readable text.
 - `summary>` appends a multiline summary. Previous summaries appear in the next index and can be edited again.
 - `<<<fail_current_reconstruct>>>` anywhere in the script, including in a replacement or summary, rejects the entire draft. The model gets one fresh attempt with the history index. If it rejects the new draft, the context stays as it was.
 
-If the model omits a valid `start` line, the extension asks for a corrected plan once. Protected entries, unmentioned entries, and invalid edits stay intact. Tool edits that would leave an invalid call/result exchange also stay intact. Automatic reconstruction protects the latest user message and applies only edits that reduce the estimated context size.
+If the model omits a valid `start` line, the extension asks for a corrected plan once. Protected entries and entries outside valid edits stay intact. Tool edits that would leave an invalid call/result exchange also stay intact. Automatic reconstruction protects the latest user message and applies only edits that reduce the estimated context size.

@@ -6,11 +6,11 @@ interface Target {
 }
 
 type Instruction = Target & (
+  | { op: "keep" }
   | { op: "drop" }
   | { op: "truncate"; limit: number }
   | { op: "replace"; text: string; range: boolean }
 );
-type Candidate = Instruction | (Target & { op: "keep" });
 
 interface Script {
   start: number;
@@ -63,7 +63,7 @@ export function parseScript(
     protectedCount[i + 1] = protectedCount[i] + Number(rows[i].protected);
   }
 
-  const candidates: Candidate[] = [];
+  const candidates: Instruction[] = [];
   let dropThinkLimit: number | undefined;
   let summary: string | undefined;
   let skipped: string | undefined;
@@ -128,8 +128,12 @@ export function parseScript(
     while (j < candidates.length && candidates[j].from <= end) {
       end = Math.max(end, candidates[j++].to);
     }
-    if (j > i + 1) skipped ??= INVALID_EDITS;
-    else if (instruction.op !== "keep") instructions.push(instruction);
+    if (j > i + 1) {
+      skipped ??= INVALID_EDITS;
+      instructions.push({ op: "keep", from: instruction.from, to: end });
+    } else {
+      instructions.push(instruction);
+    }
     i = j;
   }
   return { start, instructions, dropThinkLimit, summary, skipped };
