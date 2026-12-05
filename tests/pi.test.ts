@@ -62,12 +62,35 @@ test("automatic reconstruction replaces a rejected draft before sending the edit
     assert.ok(rewrite.endsWith(hint));
     assert.doesNotMatch(rewrite, /discarded evidence/);
     assert.deepEqual(requests[3].messages.slice(0, 2), requests[0].messages.slice(0, 2));
-    assert.equal(answerText(requests[3]), "short evidence");
-    assert.match(userText(requests[3]), /new prompt\n\[Context summary\]\nimportant fact/);
+    assert.equal(answerText(requests[3]), "short evidence\n[Context summary]\nimportant fact");
+    assert.equal(userText(requests[3]), "original request\nnew prompt");
+    assert.equal(requests[3].messages.at(-1)?.role, "assistant");
     assert.equal(requests[3].messages.some((m) => m.role === "assistant" && m.stopReason === "toolUse"), false);
     assert.equal(manager.getBranch().some((entry) => entry.type === "compaction"), false);
     assert.ok(chat.some((line) => /asking for a new plan/i.test(line)));
     assert.match(chat.at(-1) ?? "", /\[reconstruct\].*1 entry edited/);
+    assert.deepEqual(errors, []);
+  } finally {
+    session.dispose();
+  }
+});
+
+test("Claude receives inline and tail summaries as user messages without moving them", async () => {
+  const { session, faux, errors } = await fixture(true, undefined, undefined, "anthropic/claude-sonnet-4.6");
+  try {
+    let outgoing!: TranscriptContext;
+    faux.setResponses([
+      fauxAssistantMessage([fauxThinking(LONG_ANSWER), fauxText("Keep the answer.")]),
+      plan('start #2\ntruncate #2 "Inline summary."\nsummary>\nTail summary.'),
+      (context) => { outgoing = context; return fauxAssistantMessage("continued"); },
+    ]);
+    await session.prompt("Initial request.");
+    await session.prompt("Continue.");
+    assert.equal(userText(outgoing),
+      "Initial request.\n[Context summary]\nInline summary.\nContinue.\n[Context summary]\nTail summary.");
+    assert.equal(answerText(outgoing), "Keep the answer.");
+    assert.deepEqual(outgoing.messages.map((message) => message.role),
+      ["system", "user", "user", "assistant", "user", "user"]);
     assert.deepEqual(errors, []);
   } finally {
     session.dispose();
@@ -172,7 +195,7 @@ test("dropping a tool call preserves the unlisted result as history", async () =
     assert.doesNotMatch(userText(outgoing), /Check the record\./);
     assert.doesNotMatch(userText(outgoing), /Temporary note/);
     assert.match(userText(outgoing), /\[Tool result: lookup\]\n.+/);
-    assert.match(userText(outgoing), /Check the record later\./);
+    assert.match(answerText(outgoing), /\[Context summary\]\nCheck the record later\./);
     assert.equal(outgoing.messages.some((message) => message.role === "toolResult"), false);
   } finally {
     session.dispose();
@@ -331,9 +354,8 @@ test("automatic reconstruction sends a summary in place of opaque THINK", async 
     faux.setResponses([reply, reply, reply, reply]);
     await session.prompt("follow-up request");
     assert.ok(outgoing);
-    assert.equal(userText(outgoing),
-      "original request\n[Context summary]\nThe cache key was verified.\nfollow-up request", chat.at(-1));
-    assert.equal(answerText(outgoing), "Answer to preserve.");
+    assert.equal(userText(outgoing), "original request\nfollow-up request", chat.at(-1));
+    assert.equal(answerText(outgoing), "[Context summary]\nThe cache key was verified.\nAnswer to preserve.");
     assert.equal(outgoing.messages.some((message) =>
       message.role === "assistant" && message.content.some((block) => block.type === "thinking")), false);
     assert.match(chat.at(-1) ?? "", /1 summary written/);
@@ -367,8 +389,8 @@ test("requests one format correction before applying a plan without a start line
     assert.match(chat.at(-1) ?? "", /2 entries edited/);
     await session.prompt("continue");
     assert.deepEqual(requests[1].messages[0], requests[0].messages[0]);
-    assert.equal(answerText(requests[1]), "");
-    assert.equal(userText(requests[1]), "[Context summary]\nThe earlier exchange is complete.\ncontinue");
+    assert.equal(answerText(requests[1]), "[Context summary]\nThe earlier exchange is complete.");
+    assert.equal(userText(requests[1]), "continue");
   } finally {
     session.dispose();
   }

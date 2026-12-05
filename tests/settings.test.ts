@@ -113,8 +113,8 @@ test("manual reconstruction protects configured roles and both entries for the n
     }
     assert.match(chat.at(-1) ?? "", /Context partially reconstructed/);
     await session.prompt("Continue.");
-    assert.equal(userText(outgoing), "Keep the request.\n[Context summary]\nKeep the summary.\nContinue.");
-    assert.equal(answerText(outgoing), "Keep the answer.");
+    assert.equal(userText(outgoing), "Keep the request.\nContinue.");
+    assert.equal(answerText(outgoing), "Keep the answer.\n[Context summary]\nKeep the summary.");
     const history = outgoing.messages.flatMap((message) => message.role === "assistant"
       ? message.content.filter((block) => block.type === "toolCall")
       : []);
@@ -189,9 +189,9 @@ test("tool mode keeps the system and tools stable across a threshold and a model
     assert.match(userText(requests[1]), /Context threshold reached/);
     assert.doesNotMatch(userText(requests[2]), /Context threshold reached/);
     assert.doesNotMatch(userText(requests[1]), /Compaction Hint/);
-    assert.equal(answerText(requests[4]), "short evidence");
+    assert.equal(answerText(requests[4]), "short evidence\n[Context summary]\nremaining work");
     assert.match(userText(requests[4]), /initial request/);
-    assert.match(userText(requests[4]), /\[Context summary\]\nremaining work/);
+    assert.doesNotMatch(userText(requests[4]), /\[Context summary\]/);
     const applied = requests[4].messages.find((m) => m.role === "toolResult" && m.toolCallId === "apply");
     assert.ok(applied?.role === "toolResult");
     assert.equal(applied.isError, false);

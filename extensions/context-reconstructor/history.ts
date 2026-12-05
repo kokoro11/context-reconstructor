@@ -35,6 +35,11 @@ export interface Row {
 }
 
 const REDACTED_PLACEHOLDER = "[Reasoning redacted]";
+const SUMMARY_PREFIX = "[Context summary]\n";
+const SUMMARY_USAGE: AssistantMessage["usage"] = {
+  input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+};
 
 const ROLES = {
   system: "SYSTEM",
@@ -68,7 +73,7 @@ export function readRecord(value: unknown): RecordData | undefined {
 
 function summaryMessage(summary: string, timestamp: number): AgentMessage {
   return {
-    role: "custom", customType: RECORD_TYPE, content: `[Context summary]\n${summary}`, display: false, timestamp,
+    role: "custom", customType: RECORD_TYPE, content: SUMMARY_PREFIX + summary, display: false, timestamp,
   };
 }
 
@@ -189,7 +194,7 @@ export function rowHead(row: Row, limit: number): string {
     }
     case "custom":
       if (row.role === "SUMMARY" && typeof message.content === "string") {
-        return message.content.slice("[Context summary]\n".length, "[Context summary]\n".length + limit);
+        return message.content.slice(SUMMARY_PREFIX.length, SUMMARY_PREFIX.length + limit);
       }
       return contentHead(message.content, limit);
     default: return contentHead(message.content, limit);
@@ -217,9 +222,16 @@ export function hiddenReasoningSavings(rows: readonly Row[], changes: ReadonlyMa
   return tokens;
 }
 
-export function renderHistory(
-  rows: readonly Row[], changes?: ReadonlyMap<string, Edit>, summary?: string, detached?: ReadonlySet<string>,
-): AgentMessage[] {
+interface RenderOptions {
+  changes?: ReadonlyMap<string, Edit>;
+  summary?: string;
+  detached?: ReadonlySet<string>;
+  summaryRole?: "user" | "assistant";
+}
+
+export function renderHistory(rows: readonly Row[], {
+  changes, summary, detached, summaryRole = "assistant",
+}: RenderOptions = {}): AgentMessage[] {
   const messages: AgentMessage[] = [];
   const calls = new Set<string>();
   let assistant: AssistantMessage | undefined;
@@ -231,6 +243,18 @@ export function renderHistory(
     assistant = undefined;
     blocks = [];
     unchanged = true;
+  };
+  const addSummary = (text: string, timestamp: number) => {
+    const content: TextContent[] = [{ type: "text", text }];
+    if (summaryRole === "user") {
+      messages.push({ role: "user", content, timestamp });
+    } else {
+      // These are plain history notes; they carry no provider response or usage metadata.
+      messages.push({
+        role: "assistant", content, timestamp, stopReason: "stop",
+        api: RECORD_TYPE, provider: RECORD_TYPE, model: RECORD_TYPE, usage: SUMMARY_USAGE,
+      });
+    }
   };
 
   for (const row of rows) {
@@ -259,7 +283,11 @@ export function renderHistory(
       continue;
     }
     flush();
-    if (asHistory && message.role === "toolResult" && row.role !== "SUMMARY" && !edit?.summary) {
+    if (edit && (row.role === "SUMMARY" || edit.summary)) {
+      addSummary(SUMMARY_PREFIX + edit.text, message.timestamp);
+    } else if (row.role === "SUMMARY" && message.role === "custom" && typeof message.content === "string") {
+      addSummary(message.content, message.timestamp);
+    } else if (asHistory && message.role === "toolResult") {
       const heading: TextContent = { type: "text", text: `[Tool result: ${message.toolName}]\n` };
       messages.push({
         role: "custom", customType: RECORD_TYPE, display: false, timestamp: message.timestamp,
@@ -267,8 +295,6 @@ export function renderHistory(
       });
     } else if (!edit) {
       messages.push(message);
-    } else if (row.role === "SUMMARY" || edit.summary) {
-      messages.push(summaryMessage(edit.text, message.timestamp));
     } else if (message.role === "user" || message.role === "custom") {
       messages.push({ ...message, content: edit.text });
     } else if (message.role === "assistant" || (message.role === "toolResult" && calls.has(message.toolCallId))) {
@@ -280,6 +306,6 @@ export function renderHistory(
     }
   }
   flush();
-  if (summary !== undefined) messages.push(summaryMessage(summary, messages.at(-1)?.timestamp ?? 0));
+  if (summary !== undefined) addSummary(SUMMARY_PREFIX + summary, messages.at(-1)?.timestamp ?? 0);
   return messages;
 }

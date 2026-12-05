@@ -18,6 +18,8 @@ import { RECONSTRUCT_TOOL } from "./tool-input.ts";
 import { registerToolMode } from "./tool-mode.ts";
 import { NOTICE_TYPE, registerTranscript, replyDetail, requestDetail, type CardDetail } from "./transcript.ts";
 
+const CLAUDE_NAME = /\bclaude\b/i;
+
 type Reconstruction =
   | { status: "applied" }
   | { status: "unchanged" | "cancelled" | "failed"; reason: string; detail?: CardDetail };
@@ -41,10 +43,16 @@ function contextTokens(messages: AgentMessage[]): number {
   return tokens;
 }
 
-function reducesContext(rows: readonly Row[], record: RecordData, limit: number): boolean {
+function summaryRole(model: ExtensionContext["model"]): "user" | "assistant" {
+  // Detect the model family, including Claude behind gateways. The same API can serve other families.
+  return model && (model.provider === "anthropic" || CLAUDE_NAME.test(model.id) || CLAUDE_NAME.test(model.name))
+    ? "user" : "assistant";
+}
+
+function reducesContext(rows: readonly Row[], record: RecordData, limit: number, model: ExtensionContext["model"]): boolean {
   const changes = new Map(record.edits);
   const detached = record.detached ? new Set(record.detached) : undefined;
-  const projected = contextTokens(renderHistory(rows, changes, record.summary, detached));
+  const projected = contextTokens(renderHistory(rows, { changes, summary: record.summary, detached, summaryRole: summaryRole(model) }));
   return projected < limit + hiddenReasoningSavings(rows, changes);
 }
 
@@ -132,7 +140,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
         let rejection: PlanRejection;
         if ("record" in resolved) {
           const { record } = resolved;
-          if (limit === undefined || reducesContext(rows, record, limit)) {
+          if (limit === undefined || reducesContext(rows, record, limit, model)) {
             save(record, script);
             return { status: "applied" };
           }
@@ -218,7 +226,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     if (toolMode && rows) protectHistory(rows, settings.protectedMessages);
     const toolUser = toolMode?.setRequest(rows, ctx.model);
     if (!rows) return;
-    const messages = hasEdits ? renderHistory(rows) : event.messages;
+    const messages = hasEdits ? renderHistory(rows, { summaryRole: summaryRole(ctx.model) }) : event.messages;
     const estimate = trigger === Infinity ? 0 : hasEdits ? contextTokens(messages) : originalEstimate;
     if (toolMode) {
       if (toolUser && Math.max(usage, estimate) > trigger &&
@@ -250,7 +258,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
         const updated = indexHistory(ctx.sessionManager.buildSessionProjection(), event.messages);
         if (updated) {
           lastAttempt = { message: updated.findLast((row) => row.role !== "SYSTEM")?.key ?? latest, model: ctx.model };
-          return { messages: renderHistory(updated) };
+          return { messages: renderHistory(updated, { summaryRole: summaryRole(ctx.model) }) };
         }
       }
     }
