@@ -6,6 +6,7 @@ import type { AssistantMessage, TextContent } from "@earendil-works/pi-ai";
 import { estimateTokens, type SessionProjection } from "@earendil-works/pi-coding-agent";
 
 export const RECORD_TYPE = "context-reconstructor";
+export const REMINDER_TYPE = "context-reconstructor:reminder";
 type AssistantBlock = AssistantMessage["content"][number];
 type ThinkingBlock = Extract<AssistantBlock, { type: "thinking" }>;
 type Role = "SYSTEM" | "USER" | "ASSISTANT" | "THINK" | "TOOLCALL" | "TOOLRESULT" | "SUMMARY" | "BASH" | "CUSTOM";
@@ -46,6 +47,10 @@ const ROLES = {
   bashExecution: "BASH",
   custom: "CUSTOM",
 } as const satisfies Record<string, Role>;
+
+export function isToolReminder(message: AgentMessage): boolean {
+  return message.role === "custom" && message.customType === REMINDER_TYPE;
+}
 
 function isEdit(value: unknown): value is Edit {
   return value === null || (typeof value === "object" && value !== null &&
@@ -122,7 +127,7 @@ export function indexHistory(projection: HistoryProjection, request?: readonly A
     for (let i = 0; i < messages.length; i++) {
       const message = request?.[messageIndex] ?? messages[i];
       messageIndex++;
-      if (message.role === "bashExecution" && message.excludeFromContext) continue;
+      if (isToolReminder(message) || (message.role === "bashExecution" && message.excludeFromContext)) continue;
       const key = `${sourceEntry.id}:${i}`;
       if (message.role === "assistant" && message.content.length) {
         // Provider usage is per response. It belongs to a row only if it describes one THINK block.

@@ -1,4 +1,4 @@
-/** Render reconstruction notices, model reminders, and edit records as chat cards. */
+/** Render reconstruction notices and edit records as chat cards. */
 
 import { stripVTControlCharacters } from "node:util";
 import { contentText, getSystemMessageText, type AssistantMessage, type TranscriptContext } from "@earendil-works/pi-ai";
@@ -7,7 +7,6 @@ import { Box, Spacer, Text } from "@earendil-works/pi-tui";
 import { readRecord, RECORD_TYPE } from "./history.ts";
 
 export const NOTICE_TYPE = "context-reconstructor:notice";
-export const REMINDER_TYPE = "context-reconstructor:reminder";
 type Tone = "info" | "warning" | "error";
 const DETAILS = {
   index: { hint: "to view index" },
@@ -74,11 +73,6 @@ export function replyDetail(response: AssistantMessage): CardDetail | undefined 
 }
 
 export function registerTranscript(pi: ExtensionAPI) {
-  pi.registerMessageRenderer(REMINDER_TYPE, (message, options, theme) =>
-    card(options, theme, "Asking the model for an edit plan…", "customMessageText",
-      { kind: "request", text: contentText(message.content) }),
-  );
-
   pi.registerEntryRenderer<Notice>(NOTICE_TYPE, (entry, options, theme) => {
     const notice = entry.data;
     if (typeof notice?.text !== "string") return undefined;

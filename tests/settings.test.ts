@@ -8,6 +8,8 @@ import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { RECORD_TYPE } from "../extensions/context-reconstructor/history.ts";
 import { answerText, fixture, LONG_ANSWER, userText } from "./fixture.ts";
 
+const COMPACTION_START = "This is not a user message! You should reconstruct now.\nCompaction Hint:\n#0 SYSTEM [protected]";
+
 for (const trigger of [
   { type: "context-threshold", value: 20 },
   { type: "context-tokens", value: 1500 },
@@ -96,10 +98,10 @@ test("tool mode waits until the next user request to send a threshold reminder",
     await session.prompt("look it up");
     assert.equal(requests.length, 2);
     assert.ok(requests[1].messages.some((m) => m.role === "toolResult"));
-    assert.doesNotMatch(userText(requests[1]), /Context threshold reached/);
-    assert.equal(chat.some((card) => /Context threshold reached/.test(card)), false);
+    assert.doesNotMatch(userText(requests[1]), /Compaction Hint:/);
+    assert.equal(chat.some((card) => /Asking the model for an edit plan/.test(card)), false);
     await session.prompt("follow-up request");
-    assert.match(userText(requests[2]), /Context threshold reached/);
+    assert.ok(userText(requests[2]).includes(COMPACTION_START));
     assert.equal(faux.getPendingResponseCount(), 0);
     assert.deepEqual(errors, []);
   } finally {
@@ -201,7 +203,7 @@ test("manual reconstruction protects configured roles and both entries for the n
   }
 });
 
-test("manual reconstruction in tool mode shows and sends only a reminder in the current conversation", async () => {
+test("manual reconstruction sends and displays the compaction hint before the model calls the tool", async () => {
   const { session, faux, manager, errors, renderEntry } = await fixture(false, undefined, {
     "context-reconstructor": {
       trigger: { type: "context-tokens", value: 2000 }, noMidRunTrigger: false, toolMode: true,
@@ -213,33 +215,41 @@ test("manual reconstruction in tool mode shows and sends only a reminder in the 
       (context) => { requests.push(context); return fauxAssistantMessage(LONG_ANSWER); },
       (context) => {
         requests.push(context);
-        return fauxAssistantMessage(fauxToolCall("reconstruct", { input: "index" }, { id: "manual-index" }));
+        return fauxAssistantMessage(fauxToolCall("reconstruct", {
+          input: 'start #2\ntruncate #2 "Keep the decisions."',
+        }, { id: "apply-manual" }));
       },
       (context) => { requests.push(context); return fauxAssistantMessage("Context reviewed."); },
+      (context) => { requests.push(context); return fauxAssistantMessage("Continuing."); },
     ]);
     await session.prompt("Initial request.");
     await session.prompt("/reconstruct keep the decisions");
     await session.waitForIdle();
 
-    assert.equal(faux.getPendingResponseCount(), 0);
     assert.equal(answerText(requests[1]), LONG_ANSWER);
     assert.deepEqual(getCurrentSystemMessage(requests[1].messages), getCurrentSystemMessage(requests[0].messages));
-    assert.doesNotMatch(userText(requests[1]), /Compaction Hint:|Context threshold reached/);
-    assert.doesNotMatch(userText(requests[2]), /Context threshold reached/);
     const reminder = requests[1].messages.at(-1);
     assert.ok(reminder?.role === "user");
-    assert.match(contentText(reminder.content), /reconstruct tool/);
-    assert.match(contentText(reminder.content), /keep the decisions/);
-    const entry = manager.getBranch().find((item) => item.type === "custom_message" && item.display);
-    assert.ok(entry);
-    const card = renderEntry(entry, true, 2048);
+    const hint = contentText(reminder.content);
+    assert.ok(hint.startsWith(COMPACTION_START), hint);
+    assert.match(hint, /^#1 USER \[protected\] "Initial request\."$/m);
+    assert.match(hint, /^#2 ASSISTANT .*"large evidence/m);
+    assert.match(hint, /keep the decisions/);
+    assert.doesNotMatch(hint, /#3 CUSTOM/);
+    const card = manager.getBranch().map((entry) => renderEntry(entry, true, 2048))
+      .find((text) => text?.includes(COMPACTION_START));
     assert.ok(card);
     assert.doesNotMatch(card, /\[SYSTEM\]|\[TOOLS\]/);
-    assert.ok(card.endsWith(contentText(reminder.content)));
-    const result = requests[2].messages.find((message) => message.role === "toolResult" && message.toolCallId === "manual-index");
+    assert.ok(card.endsWith(hint));
+    const result = requests[2].messages.find((message) => message.role === "toolResult" && message.toolCallId === "apply-manual");
     assert.ok(result?.role === "toolResult");
     assert.equal(result.isError, false);
-    assert.match(contentText(result.content), /^#2 ASSISTANT .*"large evidence/m);
+    assert.equal(answerText(requests[2]), "Keep the decisions.");
+    await session.prompt("Continue.");
+    for (const request of requests.slice(2)) {
+      assert.doesNotMatch(userText(request), /Compaction Hint:|keep the decisions/);
+    }
+    assert.equal(faux.getPendingResponseCount(), 0);
     assert.deepEqual(errors, []);
   } finally {
     session.dispose();
@@ -255,25 +265,17 @@ test("tool mode keeps the system and tools stable across a threshold and a model
   });
   const requests: TranscriptContext[] = [];
   try {
-    let header = "";
     faux.setResponses([
       (context) => { requests.push(context); return fauxAssistantMessage(LONG_ANSWER); },
       (context) => {
         requests.push(context);
-        return fauxAssistantMessage(fauxToolCall("reconstruct", { input: "index" }, { id: "inspect" }));
-      },
-      (context) => {
-        requests.push(context);
-        const result = context.messages.find((m) => m.role === "toolResult" && m.toolCallId === "inspect");
-        assert.ok(result?.role === "toolResult");
-        const hint = contentText(result.content);
+        const hint = contentText(context.messages.at(-1)!.content);
+        assert.ok(hint.startsWith(COMPACTION_START), hint);
         assert.match(hint, /^#1 USER \[protected\] "initial request"$/m);
         assert.match(hint, /#2 ASSISTANT \[\d+ tok\] "large evidence/);
         assert.match(hint, /^#3 USER \[protected\] "next request"$/m);
-        header = hint.split("\n", 1)[0];
-        assert.match(header, /^index \S+$/);
         return fauxAssistantMessage(fauxToolCall("reconstruct", {
-          input: `${header}\nstart #0\ndrop #0 1\ntruncate #2 "misapplied evidence"`,
+          input: 'start #0\ndrop #0 1\ntruncate #2 "misapplied evidence"',
         }, { id: "invalid" }));
       },
       (context) => {
@@ -285,12 +287,12 @@ test("tool mode keeps the system and tools stable across a threshold and a model
         assert.equal(answerText(context), LONG_ANSWER);
         assert.equal(manager.getBranch().some((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE), false);
         return fauxAssistantMessage(fauxToolCall("reconstruct", {
-          input: `${header}\nstart #0\ndrop #0\ndrop #1\ntruncate #2 "short evidence"\ndrop #999\nsummary>\nremaining work`,
+          input: 'start #0\ndrop #0\ndrop #1\ntruncate #2 "short evidence"\ndrop #999\nsummary>\nremaining work',
         }, { id: "apply" }));
       },
       (context) => {
         requests.push(context);
-        return fauxAssistantMessage(fauxToolCall("reconstruct", { input: `${header}\nstart #2\ndrop #2` }, { id: "reuse" }));
+        return fauxAssistantMessage(fauxToolCall("reconstruct", { input: "start #2\ndrop #2" }, { id: "reuse" }));
       },
       (context) => { requests.push(context); return fauxAssistantMessage("continued"); },
     ]);
@@ -305,22 +307,54 @@ test("tool mode keeps the system and tools stable across a threshold and a model
     for (const request of requests.slice(1)) {
       assert.deepEqual(getCurrentSystemMessage(request.messages), system);
     }
-    assert.doesNotMatch(userText(requests[0]), /Context threshold reached/);
-    assert.match(userText(requests[1]), /Context threshold reached/);
-    assert.doesNotMatch(userText(requests[2]), /Context threshold reached/);
-    assert.doesNotMatch(userText(requests[1]), /Compaction Hint/);
-    assert.equal(answerText(requests[4]), "short evidence");
-    assert.match(userText(requests[4]), /initial request/);
-    assert.match(userText(requests[4]), /<context_summary_message role="summary">\nremaining work\n<\/context_summary_message>/);
-    const applied = requests[4].messages.find((m) => m.role === "toolResult" && m.toolCallId === "apply");
+    assert.doesNotMatch(userText(requests[0]), /Compaction Hint:/);
+    assert.ok(userText(requests[1]).includes(COMPACTION_START));
+    assert.doesNotMatch(userText(requests[2]), /Compaction Hint:/);
+    assert.equal(answerText(requests[3]), "short evidence");
+    assert.match(userText(requests[3]), /initial request/);
+    assert.match(userText(requests[3]), /<context_summary_message role="summary">\nremaining work\n<\/context_summary_message>/);
+    const applied = requests[3].messages.find((m) => m.role === "toolResult" && m.toolCallId === "apply");
     assert.ok(applied?.role === "toolResult");
     assert.equal(applied.isError, false);
     assert.match(contentText(applied.content), /Context partially reconstructed.*Skipped invalid targets/s);
-    const stale = requests[5].messages.find((m) => m.role === "toolResult" && m.toolCallId === "reuse");
+    const stale = requests[4].messages.find((m) => m.role === "toolResult" && m.toolCallId === "reuse");
     assert.ok(stale?.role === "toolResult");
-    assert.match(contentText(stale.content), /index has expired/);
+    assert.match(contentText(stale.content), /No active compaction hint/);
     assert.equal(manager.getBranch().filter((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE).length, 1);
     assert.ok(chat.some((card) => /Context threshold reached/.test(card)));
+    assert.deepEqual(errors, []);
+  } finally {
+    session.dispose();
+  }
+});
+
+test("the model can request a compaction hint and submit a raw script below the threshold", async () => {
+  const { session, faux, errors } = await fixture(false, undefined, {
+    "context-reconstructor": { toolMode: true, trigger: { type: "never" } },
+  });
+  try {
+    let outgoing!: TranscriptContext;
+    faux.setResponses([
+      fauxAssistantMessage(LONG_ANSWER),
+      (context) => {
+        assert.doesNotMatch(userText(context), /Compaction Hint:/);
+        return fauxAssistantMessage(fauxToolCall("reconstruct", { input: "index" }, { id: "inspect" }));
+      },
+      (context) => {
+        const result = context.messages.find((message) => message.role === "toolResult" && message.toolCallId === "inspect");
+        assert.ok(result?.role === "toolResult");
+        assert.match(contentText(result.content), /^Compaction Hint:\n#0 SYSTEM \[protected\]/);
+        assert.match(contentText(result.content), /^#2 ASSISTANT .*"large evidence/m);
+        return fauxAssistantMessage(fauxToolCall("reconstruct", {
+          input: 'start #2\ntruncate #2 "Short evidence."',
+        }));
+      },
+      (context) => { outgoing = context; return fauxAssistantMessage("Continued."); },
+    ]);
+    await session.prompt("Initial request.");
+    await session.prompt("Continue.");
+    assert.equal(faux.getPendingResponseCount(), 0);
+    assert.equal(answerText(outgoing), "Short evidence.");
     assert.deepEqual(errors, []);
   } finally {
     session.dispose();

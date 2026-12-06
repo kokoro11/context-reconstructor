@@ -2,7 +2,7 @@
 
 import { normalizeContext, uuidv7, type AssistantMessage, type TranscriptContext } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { CORRECTION_GUIDE, editGuide, MAX_PREVIEW_BYTES } from "./guidance.ts";
+import { COMPACTION_HINT, CORRECTION_GUIDE, editGuide, MAX_PREVIEW_BYTES } from "./guidance.ts";
 import { rowHead, rowTokens, type Row } from "./history.ts";
 import { utf8Prefix } from "./prefix.ts";
 import { extractTextScript, REJECT_MARKER, type PlanRejection } from "./script.ts";
@@ -69,7 +69,7 @@ export function buildPlanPrompt(
   if (maxTokens < 1) return undefined;
   const retry = retryReason ? `Previous attempt rejected: ${retryReason}\nWrite a new Edit-Script from scratch using the index below.\n\n` : "";
   const focus = instructions ? `User focus: ${JSON.stringify(instructions)}\n\n` : "";
-  const prefix = `${retry}${focus}This is not a user message! You should reconstruct now.\nCompaction Hint:\n`;
+  const prefix = `${retry}${focus}${COMPACTION_HINT}`;
   const guide = editGuide(summaryGuide);
   const hint = compressionHint(rows, inputBudget(model, maxTokens, guide) - prefix.length);
   return hint === undefined ? undefined : { guide, input: prefix + hint, maxTokens };

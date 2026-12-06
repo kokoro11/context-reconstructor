@@ -1,7 +1,7 @@
 /** Wire branch-local reconstruction into Pi's request, command, and session lifecycle. */
 
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { getCurrentSystemMessage, type TranscriptContext } from "@earendil-works/pi-ai";
+import { contentText, getCurrentSystemMessage, type TranscriptContext } from "@earendil-works/pi-ai";
 import {
   calculateContextTokens,
   estimateTokens,
@@ -9,8 +9,8 @@ import {
   type ExtensionAPI,
   type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import { editGuide } from "./guidance.ts";
-import { hiddenReasoningSavings, indexHistory, protectHistory, readRecord, RECORD_TYPE, renderHistory, type RecordData, type Row } from "./history.ts";
+import { COMPACTION_HINT, editGuide } from "./guidance.ts";
+import { hiddenReasoningSavings, indexHistory, isToolReminder, protectHistory, readRecord, RECORD_TYPE, REMINDER_TYPE, renderHistory, type RecordData, type Row } from "./history.ts";
 import { resolvePlan } from "./plan.ts";
 import { MAX_PLAN_ATTEMPTS, requestCorrection, requestScript } from "./planner.ts";
 import { registerHintPreview } from "./preview.ts";
@@ -18,7 +18,7 @@ import type { PlanRejection } from "./script.ts";
 import { DEFAULT_SETTINGS, readSettings, threshold } from "./settings.ts";
 import { RECONSTRUCT_TOOL } from "./tool-input.ts";
 import { registerToolMode } from "./tool-mode.ts";
-import { NOTICE_TYPE, REMINDER_TYPE, registerTranscript, replyDetail, requestDetail, type CardDetail } from "./transcript.ts";
+import { NOTICE_TYPE, registerTranscript, replyDetail, requestDetail, type CardDetail } from "./transcript.ts";
 
 type Reconstruction =
   | { status: "applied" }
@@ -38,7 +38,7 @@ function contextTokens(messages: AgentMessage[]): number {
   const system = getCurrentSystemMessage(messages);
   let tokens = system ? estimateTokens(system) : 0;
   for (const message of messages) {
-    if (message.role !== "system") tokens += estimateTokens(message);
+    if (message.role !== "system" && !isToolReminder(message)) tokens += estimateTokens(message);
   }
   return tokens;
 }
@@ -59,7 +59,7 @@ function recentUsage(messages: AgentMessage[], model: ExtensionContext["model"],
       const tokens = calculateContextTokens(message.usage);
       if (tokens > 0) return tokens + trailing;
     }
-    trailing += estimateTokens(message);
+    if (!isToolReminder(message)) trailing += estimateTokens(message);
   }
   return 0;
 }
@@ -72,7 +72,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
   let editTime: number | undefined;
   let active: AbortController | undefined;
   let shuttingDown = false;
-  let runStart: "user" | "reminder" | undefined;
+  let runStart: "user" | { focus: string } | undefined;
   let lastAttempt: { message: string; model: ExtensionContext["model"] } | undefined;
   let settings = DEFAULT_SETTINGS;
   let toolMode: ReturnType<typeof registerToolMode> | undefined;
@@ -208,7 +208,9 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     }
   });
   pi.on("before_agent_start", (event) => {
-    runStart = event.messageType === "user" ? "user" : event.message.customType === REMINDER_TYPE ? "reminder" : undefined;
+    runStart = event.messageType === "user" ? "user"
+      : event.message.customType === REMINDER_TYPE ? { focus: contentText(event.message.content) } : undefined;
+    toolMode?.setRequest();
     if (toolMode && event.systemPromptOptions.selectedTools.includes(RECONSTRUCT_TOOL)) {
       event.systemPromptOptions.sections[RECORD_TYPE] = toolGuide;
     }
@@ -243,11 +245,12 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
           notice("Enable the reconstruct tool before requesting an edit plan.", "warning");
           return;
         }
-        const reminder = "For this turn, use the reconstruct tool to review the current context and apply any useful edits. Report the result briefly.";
+        // Start a normal Pi turn. The request hook replaces this private
+        // trigger with a hint indexed against the actual request history.
         pi.sendMessage({
           customType: REMINDER_TYPE,
-          content: focus ? `${reminder}\n\nUser focus: ${JSON.stringify(focus)}` : reminder,
-          display: true,
+          content: focus,
+          display: false,
         }, { triggerTurn: true });
         return;
       }
@@ -263,42 +266,43 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
   pi.on("context_with_system", async (event, ctx) => {
     // A submitted user prompt permits one check. Tool turns and retries still
     // get the edited history, but never rearm the check.
-    const manualReminder = runStart === "reminder";
-    const mayTrigger = !manualReminder && (!settings.noMidRunTrigger || runStart === "user");
+    const manual = typeof runStart === "object" ? runStart : undefined;
+    const mayTrigger = !manual && (!settings.noMidRunTrigger || runStart === "user");
     runStart = undefined;
+    const from = event.messages;
+    const withoutReminder = from.some(isToolReminder) ? { messages: from.filter((message) => !isToolReminder(message)) } : undefined;
     const trigger = mayTrigger ? threshold(settings.trigger, pi, ctx.model) : Infinity;
     const hasEdits = editTime !== undefined;
-    if (!toolMode && !hasEdits && (active || trigger === Infinity)) return;
-    const usage = trigger === Infinity ? 0 : recentUsage(event.messages, ctx.model, editTime ?? 0);
-    const originalEstimate = !hasEdits && trigger !== Infinity ? contextTokens(event.messages) : 0;
-    if (!toolMode && !hasEdits && Math.max(usage, originalEstimate) <= trigger) return;
+    if (!toolMode && !hasEdits && (active || trigger === Infinity)) return withoutReminder;
+    const usage = trigger === Infinity ? 0 : recentUsage(from, ctx.model, editTime ?? 0);
+    const originalEstimate = !hasEdits && trigger !== Infinity ? contextTokens(from) : 0;
+    if (!toolMode && !hasEdits && Math.max(usage, originalEstimate) <= trigger) return withoutReminder;
     const projection = ctx.sessionManager.buildSessionProjection();
-    const rows = indexHistory(projection, event.messages);
+    const rows = indexHistory(projection, from);
     if (toolMode && rows) protectHistory(rows, settings.protectedMessages);
     const toolUser = toolMode?.setRequest(rows, ctx.model);
-    if (!rows) return;
-    const messages = hasEdits ? renderHistory(rows) : event.messages;
+    if (!rows) return withoutReminder;
+    const messages = hasEdits ? renderHistory(rows) : withoutReminder?.messages ?? from;
+    const projected = hasEdits ? { messages } : withoutReminder;
     const estimate = trigger === Infinity ? 0 : hasEdits ? contextTokens(messages) : originalEstimate;
     if (toolMode) {
       // A manual reminder already covers this user request, including follow-up tool turns.
-      if (manualReminder && toolUser) lastAttempt = { message: toolUser, model: ctx.model };
-      if (toolUser && Math.max(usage, estimate) > trigger &&
-          (lastAttempt?.message !== toolUser || lastAttempt.model !== ctx.model) &&
-          pi.getActiveTools().includes(RECONSTRUCT_TOOL)) {
-        lastAttempt = { message: toolUser, model: ctx.model };
-        const content = "Context threshold reached. Use the reconstruct tool if older entries can be dropped or shortened.";
-        notice("Context threshold reached. The model can use reconstruct.", "info", { kind: "request", text: content });
-        return {
-          messages: [...messages, {
-            role: "custom",
-            customType: NOTICE_TYPE,
-            content,
-            display: false,
-            timestamp: Date.now(),
-          }],
-        };
+      const overThreshold = toolUser && Math.max(usage, estimate) > trigger &&
+        (lastAttempt?.message !== toolUser || lastAttempt.model !== ctx.model);
+      if ((manual || overThreshold) && pi.getActiveTools().includes(RECONSTRUCT_TOOL)) {
+        if (toolUser) lastAttempt = { message: toolUser, model: ctx.model };
+        const hint = toolMode.openIndex();
+        if (hint !== undefined) {
+          const content = COMPACTION_HINT + hint + (manual?.focus ? `\n\nUser focus: ${JSON.stringify(manual.focus)}` : "");
+          const headline = manual ? "Asking the model for an edit plan…" : "Context threshold reached. Asking the model for an edit plan…";
+          notice(headline, "info", { kind: "index", text: content });
+          return {
+            messages: [...messages, { role: "user", content, timestamp: Date.now() }],
+          };
+        }
+        if (manual) notice("Context unchanged: The history index is too large for this model.", "warning");
       }
-      return hasEdits ? { messages } : undefined;
+      return projected;
     }
     if (Math.max(usage, estimate) > trigger && await tryAutomatic(rows, ctx, estimate)) {
       const updated = indexHistory(ctx.sessionManager.buildSessionProjection(), event.messages);
@@ -308,6 +312,6 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
         return { messages: renderHistory(updated) };
       }
     }
-    return hasEdits ? { messages } : undefined;
+    return projected;
   });
 }

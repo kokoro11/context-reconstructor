@@ -1,6 +1,5 @@
 /** Let the current model fetch a branch-local index and submit an Edit-Script against it. */
 
-import { uuidv7 } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { RecordData, Row } from "./history.ts";
 import { resolvePlan } from "./plan.ts";
@@ -17,7 +16,7 @@ export function registerToolMode(pi: ExtensionAPI, save: (record: RecordData, sc
   let visibleRows: Row[] | undefined;
   let user: string | undefined;
   let model: ExtensionContext["model"];
-  let snapshot: { index: string; rows: Row[]; attempts: number } | undefined;
+  let snapshot: { hint: string; rows: Row[]; attempts: number } | undefined;
 
   // Capture the history offered to the model, before the model's own tool
   // call is appended. A new user message, branch, or model invalidates a draft.
@@ -31,33 +30,34 @@ export function registerToolMode(pi: ExtensionAPI, save: (record: RecordData, sc
     return user;
   }
 
+  function openIndex(): string | undefined {
+    if (snapshot) return snapshot.hint;
+    if (!visibleRows) return undefined;
+    const hint = compressionHint(visibleRows, Math.min(MAX_INDEX_CHARS, model?.contextWindow ?? MAX_INDEX_CHARS));
+    if (hint === undefined) return undefined;
+    snapshot = { hint, rows: visibleRows, attempts: 0 };
+    return hint;
+  }
+
   pi.registerTool({
     name: RECONSTRUCT_TOOL,
     label: "Reconstruct context",
-    description: "Send index to read the current history index, or its returned index line followed by an Edit-Script.",
+    description: "Submit a raw Edit-Script for the active compaction hint, or send index to request an index.",
     ...freeformInput,
     executionMode: "sequential",
     async execute(_id, { input }, signal, _onUpdate, ctx) {
       signal?.throwIfAborted();
-      const text = input.trimStart();
-      if (text.trimEnd() === "index") {
+      if (input.trim() === "index") {
         const rows = visibleRows;
         if (!rows || ctx.model !== model) throw new Error("The current history index is unavailable.");
-        if (!rows.some((row) => !row.protected)) return result("There are no conversation entries to edit yet.");
-        const hint = compressionHint(rows, Math.min(MAX_INDEX_CHARS, model?.contextWindow ?? MAX_INDEX_CHARS));
+        if (!snapshot && !rows.some((row) => !row.protected)) return result("There are no conversation entries to edit yet.");
+        const hint = openIndex();
         if (hint === undefined) throw new Error("The history index is too large for this model.");
-        const id = uuidv7();
-        snapshot = { index: id, rows, attempts: 0 };
-        return result(`index ${id}\n\n${hint}`);
+        return result(`Compaction Hint:\n${hint}`);
       }
-      const header = /^index[ \t]+(\S+)[ \t]*\r?\n/.exec(text);
-      if (!header) throw new Error("Send index to get the history index, or start with its returned index line followed by an Edit-Script.");
-      if (!snapshot || snapshot.index !== header[1] || ctx.model !== model) {
-        throw new Error("This history index has expired. Send index for a fresh one.");
-      }
+      if (!snapshot || ctx.model !== model) throw new Error("No active compaction hint. Send index for a fresh one.");
 
-      const script = text.slice(header[0].length);
-      const resolved = resolvePlan(script, snapshot.rows);
+      const resolved = resolvePlan(input, snapshot.rows);
       if ("reason" in resolved) {
         if (!resolved.retry) {
           snapshot = undefined;
@@ -70,7 +70,7 @@ export function registerToolMode(pi: ExtensionAPI, save: (record: RecordData, sc
         throw new Error(`${resolved.reason} Retry with the same index and a corrected Edit-Script.`);
       }
       snapshot = undefined;
-      save(resolved.record, script);
+      save(resolved.record, input);
       const { warning } = resolved.record;
       return result(warning
         ? `Context partially reconstructed. ${warning}\nGet a fresh index before editing these entries again.`
@@ -78,5 +78,5 @@ export function registerToolMode(pi: ExtensionAPI, save: (record: RecordData, sc
     },
   });
 
-  return { setRequest };
+  return { setRequest, openIndex };
 }
