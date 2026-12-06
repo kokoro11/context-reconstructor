@@ -12,6 +12,8 @@ pi -e .
 
 Run `/reconstruct` to edit the current context or `/reconstruct keep the test failures and open decisions` to give the model a focus. Use `pi install -l .` to enable the extension for the project.
 
+Run `/reconstruct-ctx` in Pi's terminal to preview the compaction hint for the current branch. Scroll with the arrow or Page Up/Down keys and close with Esc. The preview stays out of the session history and is never sent to the model.
+
 Progress and results appear as `[reconstruct]` cards in the Pi conversation. Use Pi's expand key (`Ctrl+O` by default) to see a planning request, an edit plan, or a rejected reply with its tool arguments. Failed attempts are retried up to three attempts total. If all three fail, the context stays unchanged. Edits take effect on your next model request.
 
 While the extension is loaded, use `/reconstruct` in place of `/compact`. If a provider rejects an over-limit request, reconstruct and retry the prompt.

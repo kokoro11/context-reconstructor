@@ -41,7 +41,7 @@ function card(
   return box;
 }
 
-function plainText(text: string): string {
+export function plainText(text: string): string {
   return stripVTControlCharacters(text).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
 }
 

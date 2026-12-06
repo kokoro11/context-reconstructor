@@ -58,6 +58,22 @@ export function compressionHint(rows: readonly Row[], characterBudget: number): 
   return heads.join("\n");
 }
 
+export function buildPlanPrompt(
+  model: PlannerModel,
+  rows: readonly Row[],
+  instructions: string,
+  { retryReason, summaryGuide }: { retryReason?: string; summaryGuide?: string } = {},
+): { guide: string; input: string; maxTokens: number } | undefined {
+  const maxTokens = outputBudget(model);
+  if (maxTokens < 1) return undefined;
+  const retry = retryReason ? `Previous attempt rejected: ${retryReason}\nWrite a new Edit-Script from scratch using the index below.\n\n` : "";
+  const focus = instructions ? `User focus: ${JSON.stringify(instructions)}\n\n` : "";
+  const prefix = `${retry}${focus}This is not a user message! You should reconstruct now.\nCompaction Hint:\n`;
+  const guide = editGuide(summaryGuide);
+  const hint = compressionHint(rows, inputBudget(model, maxTokens, guide) - prefix.length);
+  return hint === undefined ? undefined : { guide, input: prefix + hint, maxTokens };
+}
+
 export function requestScript(
   ctx: ExtensionContext,
   model: PlannerModel,
@@ -66,14 +82,9 @@ export function requestScript(
   instructions: string,
   { onRequest, retryReason, summaryGuide }: { onRequest?: OnRequest; retryReason?: string; summaryGuide?: string } = {},
 ): Promise<PlanResponse> {
-  const maxTokens = outputBudget(model);
-  const retry = retryReason ? `Previous attempt rejected: ${retryReason}\nWrite a new Edit-Script from scratch using the index below.\n\n` : "";
-  const focus = instructions ? `User focus: ${JSON.stringify(instructions)}\n\n` : "";
-  const prefix = `${retry}${focus}This is not a user message! You should reconstruct now.\nCompaction Hint:\n`;
-  const guide = editGuide(summaryGuide);
-  const hint = compressionHint(rows, inputBudget(model, maxTokens, guide) - prefix.length);
-  if (maxTokens < 1 || hint === undefined) throw new Error("The history index exceeds the model's context window.");
-  return submitScript(ctx, model, signal, guide, prefix + hint, maxTokens, onRequest);
+  const prompt = buildPlanPrompt(model, rows, instructions, { retryReason, summaryGuide });
+  if (!prompt) throw new Error("The history index exceeds the model's context window.");
+  return submitScript(ctx, model, signal, prompt.guide, prompt.input, prompt.maxTokens, onRequest);
 }
 
 export function requestCorrection(

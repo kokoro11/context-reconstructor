@@ -13,6 +13,7 @@ import { editGuide } from "./guidance.ts";
 import { hiddenReasoningSavings, indexHistory, protectHistory, readRecord, RECORD_TYPE, renderHistory, type RecordData, type Row } from "./history.ts";
 import { resolvePlan } from "./plan.ts";
 import { MAX_PLAN_ATTEMPTS, requestCorrection, requestScript } from "./planner.ts";
+import { registerHintPreview } from "./preview.ts";
 import type { PlanRejection } from "./script.ts";
 import { DEFAULT_SETTINGS, readSettings, threshold } from "./settings.ts";
 import { RECONSTRUCT_TOOL } from "./tool-input.ts";
@@ -239,6 +240,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
       else notice(`Context unchanged: ${result.reason}`, "info", result.detail);
     },
   });
+  registerHintPreview(pi, () => settings);
 
   pi.on("context_with_system", async (event, ctx) => {
     // A submitted user prompt permits one check. Tool turns and retries still
