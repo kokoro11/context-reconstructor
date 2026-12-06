@@ -40,9 +40,11 @@ function providerWithFetch<T extends Api>(
   });
 }
 
-function anthropicReply(id: string, model: string, text: string): Response {
+function anthropicReply(id: string, model: string, text: string, cacheRead = 0): Response {
   const events = [
-    { type: "message_start", message: { id, model, usage: { input_tokens: 1800, output_tokens: 0 } } },
+    { type: "message_start", message: { id, model, usage: {
+      input_tokens: 1800, output_tokens: 0, cache_read_input_tokens: cacheRead,
+    } } },
     { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
     { type: "content_block_delta", index: 0, delta: { type: "text_delta", text } },
     { type: "content_block_stop", index: 0 },
@@ -61,7 +63,7 @@ test("Anthropic planning keeps the serialized prefix and its cache marker, even 
     const body = JSON.parse(String(init?.body)) as AnthropicBody;
     bodies.push(body);
     const response = bodies.length === 1 ? "Evidence only." : "#2 start\n#2 truncate :Evidence.";
-    return anthropicReply(`local-${bodies.length}`, model.id, response);
+    return anthropicReply(`local-${bodies.length}`, model.id, response, bodies.length === 1 ? 0 : 1150);
   };
   const provider = providerWithFetch(model, anthropic.streamSimple, fetch);
   const { session, errors, chat } = await fixture(false, undefined, undefined, undefined, {
@@ -78,6 +80,7 @@ test("Anthropic planning keeps the serialized prefix and its cache marker, even 
     session.setActiveToolsByName(["read", "bash"]);
     session.setThinkingLevel("high");
     await session.prompt("Inspect the evidence.");
+    assert.equal(session.getContextUsage()?.tokens, 1832);
     await session.prompt("/reconstruct");
     assert.equal(bodies.length, 2);
     const [{ messages: main, thread, ...mainSettings }, { messages: planning, ...planningSettings }] = bodies;
@@ -94,7 +97,7 @@ test("Anthropic planning keeps the serialized prefix and its cache marker, even 
     assert.equal(planning.at(-2)?.content[0].text, "Evidence only.");
     assert.match(planning.at(-1)?.content[0].text ?? "", /Compaction Hint:/);
     assert.equal(planning.at(-1)?.content[0].cache_control, undefined);
-    assert.match(chat.at(-1) ?? "", /Context reconstructed/);
+    assert.match(chat.at(-1) ?? "", /Context reconstructed:.*compressed\.\s+\(CH62\.8%\)/s);
     assert.deepEqual(errors, []);
   } finally {
     session.dispose();
@@ -137,7 +140,7 @@ test("OpenAI Responses planning keeps the request key and native input prefix", 
     assert.equal(planning.length, main.length + 2);
     assert.match(JSON.stringify(planning.at(-2)), /Evidence only\./);
     assert.match(JSON.stringify(planning.at(-1)), /Compaction Hint:/);
-    assert.match(chat.at(-1) ?? "", /Context reconstructed/);
+    assert.match(chat.at(-1) ?? "", /Context reconstructed:.*compressed\.\s+\(CH0\.0%\)/s);
     assert.deepEqual(errors, []);
   } finally {
     session.dispose();

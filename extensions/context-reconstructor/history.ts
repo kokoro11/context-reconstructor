@@ -15,6 +15,8 @@ export interface ReconstructionStats {
   kept: number;
   tokensBefore: number;
   tokensAfter: number;
+  /** Planning cache reads divided by Pi's pre-reconstruction context size. */
+  cacheHitRate?: number;
 }
 
 export interface RecordData {

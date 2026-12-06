@@ -18,6 +18,8 @@ While Pi shows **Reconstructing context…**, you can keep typing and submit mes
 
 Planning details and results appear as `[reconstruct]` cards in the Pi conversation. Results show edit and summary counts, the estimated token change, and the compression percentage. Use Pi's expand key (`Ctrl+O` by default) to see the planning guide and hint, an edit plan, or a rejected reply. Planning cards also show how many messages were reused from the conversation. The model gets up to three attempts to produce a valid script. Connection failures follow Pi's retry settings. Edits take effect on your next model request.
 
+`CH` compares the cache tokens read by the accepted planning request with the context token count Pi displayed before reconstruction. A retry can exceed 100% if the provider also cached part of the planning message. The card omits `CH` when Pi has no context count.
+
 In Pi 1.8.0, `/tree` shows a `[reconstruct]` checkpoint with the estimated token counts before and after each successful reconstruction. Select the checkpoint to continue with those edits, or select an earlier point to continue with the history as it was then. On other Pi versions, look for `[custom: context-reconstructor]` in the tree's **All** filter.
 
 While the extension is loaded, use `/reconstruct` in place of `/compact`. Set the trigger early enough to leave room for the planning guide, index, and reply. If they do not fit alongside the conversation, reconstruction stops without applying edits.

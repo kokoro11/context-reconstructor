@@ -129,6 +129,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     }
     const model = ctx.model;
     const tip = historyTip(ctx.sessionManager);
+    const sessionTokens = ctx.getContextUsage()?.tokens ?? 0;
     const run = startReconstruction(ctx, originalEstimate === undefined);
     active = run;
     const { controller } = run;
@@ -155,23 +156,29 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
         if (response) {
           pi.appendUsage({ kind: RECORD_TYPE, model: response.model, provider: response.provider, usage: response.usage });
         }
-        const script = "script" in plan ? plan.script : undefined;
-        const resolved = "script" in plan ? resolvePlan(plan.script, rows, originalEstimate) : plan;
         let rejection: PlanRejection;
-        if ("record" in resolved) {
-          const { record } = resolved;
-          if (originalEstimate === undefined || record.stats.tokensAfter < record.stats.tokensBefore) {
-            pi.appendEntry(RECORD_TYPE, { ...record, script });
-            editTime = Date.now();
-            return { status: "applied" };
+        if ("script" in plan) {
+          const resolved = resolvePlan(plan.script, rows, originalEstimate);
+          if ("record" in resolved) {
+            const { record } = resolved;
+            if (originalEstimate === undefined || record.stats.tokensAfter < record.stats.tokensBefore) {
+              if (sessionTokens > 0) {
+                record.stats.cacheHitRate = plan.response.usage.cacheRead / sessionTokens;
+              }
+              pi.appendEntry(RECORD_TYPE, { ...record, script: plan.script });
+              editTime = Date.now();
+              return { status: "applied" };
+            }
+            rejection = { reason: "The edit plan would not reduce the context size.", retry: true };
+          } else {
+            rejection = resolved;
           }
-          rejection = { reason: "The edit plan would not reduce the context size.", retry: true };
         } else {
-          rejection = resolved;
+          rejection = plan;
         }
-        const detail: CardDetail | undefined = script === undefined
-          ? response && replyDetail(response)
-          : { kind: "script", text: script };
+        const detail: CardDetail | undefined = "script" in plan
+          ? { kind: "script", text: plan.script }
+          : response && replyDetail(response);
         const { reason } = rejection;
         if ("failed" in plan && plan.failed) return { status: "failed", reason, detail };
         if (!rejection.retry) return { status: "unchanged", reason, detail };

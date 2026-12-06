@@ -33,11 +33,13 @@ test("automatic reconstruction replaces a rejected draft before sending the edit
     const requests: TranscriptContext[] = [];
     const planningLevels: (string | undefined)[] = [];
     const longAnswer = "large evidence " + "🦉".repeat(3500);
+    let sessionTokens: number | null | undefined;
     faux.setResponses([
       (context) => { requests.push(context); return fauxAssistantMessage(longAnswer); },
       (context, options) => {
         requests.push(context);
         planningLevels.push(options?.reasoning);
+        sessionTokens = session.getContextUsage()?.tokens;
         assertRequestCard(renderEntry(manager.getLeafEntry()!, true, 2048), context);
         return plan('#2 start\n#2 truncate :discarded evidence\nsummary>\n<<<fail_current_reconstruct>>>');
       },
@@ -74,6 +76,9 @@ test("automatic reconstruction replaces a rejected draft before sending the edit
     assert.equal(manager.getBranch().some((entry) => entry.type === "compaction"), false);
     assert.ok(chat.some((line) => /asking for a new plan/i.test(line)));
     assert.match(chat.at(-1) ?? "", /\[reconstruct\].*0 entries dropped, 1 entry truncated; 2 entries kept, 1 summary written/);
+    const acceptedUsage = manager.getBranch().findLast((entry) => entry.type === "usage" && entry.kind === RECORD_TYPE);
+    assert.ok(acceptedUsage?.type === "usage" && sessionTokens);
+    assert.ok(chat.at(-1)?.includes(`(CH${(100 * acceptedUsage.usage.cacheRead / sessionTokens).toFixed(1)}%)`));
     assert.deepEqual(errors, []);
   } finally {
     session.dispose();
@@ -109,6 +114,7 @@ test("inline and tail summaries are sent as separate user messages in place", as
 test("manual edits survive restart, reindex summaries, and stay on the branch that owns them", async () => {
   const first = await fixture(false);
   let forkPoint: string;
+  let cacheLabel: string | undefined;
   try {
     first.faux.setResponses([
       fauxAssistantMessage(LONG_ANSWER),
@@ -119,6 +125,8 @@ test("manual edits survive restart, reindex summaries, and stay on the branch th
     await first.session.prompt("/reconstruct focus on evidence");
     assert.equal(first.faux.getPendingResponseCount(), 0);
     assert.equal(first.manager.getBranch().filter((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE).length, 1);
+    cacheLabel = first.chat.at(-1)?.match(/\(CH\d+\.\d%\)/)?.[0];
+    assert.ok(cacheLabel);
     assert.deepEqual(first.errors, []);
   } finally {
     first.session.dispose();
@@ -129,7 +137,9 @@ test("manual edits survive restart, reindex summaries, and stay on the branch th
   try {
     const savedCard = manager.getBranch().find((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE)!;
     assert.doesNotMatch(renderEntry(savedCard) ?? "", /first summary/);
-    assert.match(renderEntry(savedCard, true, 2048) ?? "", /-\d+ tokens, [\d.]+% compressed/);
+    const headline = renderEntry(savedCard, true, 2048)?.split("\n")[0];
+    assert.match(headline ?? "", /-\d+ tokens, [\d.]+% compressed/);
+    assert.ok(headline?.endsWith(cacheLabel));
     const expanded = renderEntry(savedCard, true) ?? "";
     assert.ok(expanded.includes('#2 start\n#2 truncate :manual evidence\nsummary>\nfirst summary'));
     const requests: TranscriptContext[] = [];
@@ -170,6 +180,8 @@ test("manual progress shows the guide, reused conversation and hint, then shows 
       (context) => { outgoing = context; return fauxAssistantMessage("continued"); },
     ]);
     await session.prompt("initial request");
+    const sessionTokens = session.getContextUsage()?.tokens;
+    assert.ok(sessionTokens);
     const { messages } = manager.buildSessionProjection();
     const system = getCurrentSystemMessage(messages);
     assert.ok(system);
@@ -177,9 +189,12 @@ test("manual progress shows the guide, reused conversation and hint, then shows 
     await session.prompt("/reconstruct keep the evidence");
     assert.deepEqual(manager.buildSessionProjection().messages, messages);
     assert.match(chatDuringPlanning ?? "", /\[reconstruct\].*ctrl\+o.*planning prompt/);
+    const usage = manager.getBranch().find((entry) => entry.type === "usage" && entry.kind === RECORD_TYPE);
+    assert.ok(usage?.type === "usage");
+    const cachePercent = (100 * usage.usage.cacheRead / sessionTokens).toFixed(1);
     assert.equal(renderEntry(manager.getLeafEntry()!, true, 2048),
       '[reconstruct] Context reconstructed: 0 entries dropped, 1 entry truncated; 2 entries kept, 0 summaries written; ' +
-      `-3 tokens, ${Number((300 / originalTokens).toFixed(1))}% compressed.\n\n#2 start\n#2 truncate :short evidence`);
+      `-3 tokens, ${Number((300 / originalTokens).toFixed(1))}% compressed. (CH${cachePercent}%)\n\n#2 start\n#2 truncate :short evidence`);
     await session.prompt("continue");
     assert.equal(answerText(outgoing), "short evidence");
     assert.equal(userText(outgoing), "initial request\ncontinue");

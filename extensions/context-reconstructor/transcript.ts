@@ -95,7 +95,9 @@ export function registerTranscript(pi: ExtensionAPI) {
       ? { kind: "script", text: record.script }
       : record.summary ? { kind: "summary", text: record.summary } : undefined;
     const status = record.warning ? "Context partially reconstructed" : "Context reconstructed";
-    return card(options, theme, `${status}: ${reconstructionStats(record)}.`, "customMessageText", detail, record.warning);
+    const rate = record.stats?.cacheHitRate;
+    const cache = typeof rate === "number" && Number.isFinite(rate) ? ` (CH${(100 * rate).toFixed(1)}%)` : "";
+    return card(options, theme, `${status}: ${reconstructionStats(record)}.${cache}`, "customMessageText", detail, record.warning);
   });
 
   const notice = (text: string, tone: Tone = "info", detail?: CardDetail): void => {
