@@ -25,3 +25,9 @@ For `THINK` token limits, `history.ts` uses reported reasoning usage when a resp
 `metrics.ts` measures the indexed history before and after applying the resolved plan, including summary markup and reported hidden reasoning tokens. The saved edit record keeps this measurement for the result card as the conversation grows.
 
 The SDK exposes compaction accounting for Pi's canonical session projection. It may show a different token count from the request-time projection; the extension's threshold is evaluated on the latter.
+
+## Tree navigation
+
+`session_before_tree` leaves ordinary switches alone. When Pi requests a summary and the source branch has reconstruction records, `tree.ts` replays the source projection and limits the summary input to entries Pi marked as departing. Row ownership keeps tail summaries attached to their edit records and excludes shared ancestors. An empty departure skips the model call.
+
+Pi 1.8 consumes the same `entriesToSummarize` array after the hook. The extension replaces its in-memory contents, preserving untouched native summaries with their file lists. Pi still generates the summary, handles Escape and errors, records usage, and attaches the native `branch_summary` to the destination. Re-test this path when updating Pi. `session_tree` restores reconstruction state from the destination path; the source keeps its edit records.

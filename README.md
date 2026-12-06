@@ -18,6 +18,8 @@ While Pi shows **Reconstructing context…**, you can keep typing and submit mes
 
 Planning details and results appear as `[reconstruct]` cards in the Pi conversation. Results show edit and summary counts, the estimated token change, and the compression percentage. Use Pi's expand key (`Ctrl+O` by default) to see a planning request, an edit plan, or a rejected reply. The model gets up to three attempts to produce a valid script. Connection failures follow Pi's retry settings. Edits take effect on your next model request.
 
+When `/tree` switches branches, Pi resumes the history and edits at the selected point. Use the tree's **All** filter to select a reconstruction record directly. If you ask Pi to summarize the branch you're leaving, it summarizes the reconstructed context and adds an expandable **Branch summary** to the destination branch.
+
 While the extension is loaded, use `/reconstruct` in place of `/compact`. If a provider rejects an over-limit request, reconstruct and retry the prompt.
 
 ## Configure it

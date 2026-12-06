@@ -3,7 +3,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage, TextContent } from "@earendil-works/pi-ai";
-import { estimateTokens, type SessionProjection } from "@earendil-works/pi-coding-agent";
+import { estimateTokens, type SessionEntry, type SessionProjection } from "@earendil-works/pi-coding-agent";
 
 export const RECORD_TYPE = "context-reconstructor";
 type AssistantBlock = AssistantMessage["content"][number];
@@ -33,6 +33,7 @@ export interface RecordData {
 
 export interface Row {
   key: string;
+  sourceEntry?: SessionEntry;
   role: Role;
   protected: boolean;
   message: AgentMessage;
@@ -114,24 +115,28 @@ export function indexHistory(projection: HistoryProjection, request?: readonly A
   const rows: Row[] = [];
   let messageIndex = 0;
   let pendingResults: Set<string> | undefined;
-  let queuedTails: [key: string, message: AgentMessage][] | undefined;
-  const add = (key: string, role: Role, message: AgentMessage, block?: AssistantBlock, reasoningTokens?: number) => {
+  let queuedTails: [sourceEntry: SessionEntry, message: AgentMessage][] | undefined;
+  const add = (
+    sourceEntry: SessionEntry | undefined, key: string, role: Role,
+    message: AgentMessage, block?: AssistantBlock, reasoningTokens?: number,
+  ) => {
     const protectedRow = role === "SYSTEM";
     const edit = protectedRow ? undefined : edits.get(key);
     if (edit === null) return;
     rows.push({
-      key, role: edit?.summary ? "SUMMARY" : role, protected: protectedRow, message, block, edit,
+      key, sourceEntry, role: edit?.summary ? "SUMMARY" : role, protected: protectedRow, message, block, edit,
       detached: detached.has(key), reasoningTokens,
     });
   };
+  const addTail = (entry: SessionEntry, message: AgentMessage) => add(entry, `${entry.id}:summary`, "SUMMARY", message);
   const flushTails = () => {
     if (!queuedTails) return;
-    for (const [key, message] of queuedTails) add(key, "SUMMARY", message);
+    for (const [entry, message] of queuedTails) addTail(entry, message);
     queuedTails = undefined;
   };
   if (projection.messages[0]?.role !== "system") {
     // An empty or legacy branch may have no saved system entry yet.
-    add("system", "SYSTEM", { role: "system", content: "", timestamp: 0 });
+    add(undefined, "system", "SYSTEM", { role: "system", content: "", timestamp: 0 });
   }
   for (const { sourceEntry, messages } of projection.entries) {
     for (let i = 0; i < messages.length; i++) {
@@ -151,10 +156,10 @@ export function indexHistory(projection: HistoryProjection, request?: readonly A
           const block = message.content[j];
           const role = block.type === "thinking" ? "THINK" : block.type === "toolCall" ? "TOOLCALL" : "ASSISTANT";
           if (tails.size && block.type === "toolCall") (pendingResults ??= new Set()).add(block.id);
-          add(`${key}:${j}`, role, message, block, j === thinkingIndex ? reasoning : undefined);
+          add(sourceEntry, `${key}:${j}`, role, message, block, j === thinkingIndex ? reasoning : undefined);
         }
       } else {
-        add(key, ROLES[message.role], message);
+        add(sourceEntry, key, ROLES[message.role], message);
         if (message.role === "toolResult" && pendingResults?.delete(message.toolCallId) && !pendingResults.size) {
           flushTails();
         }
@@ -162,11 +167,10 @@ export function indexHistory(projection: HistoryProjection, request?: readonly A
     }
     const summary = tails.get(sourceEntry.id);
     if (summary !== undefined) {
-      const key = `${sourceEntry.id}:summary`;
       const message = summaryMessage(summary, Date.parse(sourceEntry.timestamp));
       // A summary is a user message; keep it outside a native tool exchange.
-      if (pendingResults?.size) (queuedTails ??= []).push([key, message]);
-      else add(key, "SUMMARY", message);
+      if (pendingResults?.size) (queuedTails ??= []).push([sourceEntry, message]);
+      else addTail(sourceEntry, message);
     }
   }
   flushTails();
