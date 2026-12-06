@@ -51,14 +51,9 @@ function targetLabel(from: number | string, to: number | string = from): string 
   return from === to ? `#${from}` : `#${from}~${to}`;
 }
 
-function targetIssue({ from, to, op }: Instruction, start: number, protectedCount: Uint32Array): string | undefined {
+function rangeIssue({ from, to }: Target, last: number): string | undefined {
   if (from > to) return "the range starts after it ends";
-  const last = protectedCount.length - 2;
   if (to > last) return `the target is outside the index (#0~${last})`;
-  if (from < start) return `the target starts before start #${start}`;
-  if (op !== "keep" && protectedCount[to + 1] - protectedCount[from] === to - from + 1) {
-    return from === to ? "the entry is protected" : "every entry in the range is protected";
-  }
 }
 
 function describeInstruction({ from, to, op }: Instruction): string {
@@ -115,6 +110,7 @@ export function parseScript(
   let dropThinkLimit: number | undefined;
   let summary: string | undefined;
   let skipped: string[] | undefined;
+  let rejected: string[] | undefined;
   for (let i = first + 1; i < lines.length; i++) {
     const line = lines[i].trim();
     if (!line) continue;
@@ -159,7 +155,13 @@ export function parseScript(
     } else {
       return formatError(i, "truncate requires a nonnegative integer or quoted text.");
     }
-    const issue = targetIssue(instruction, start, protectedCount);
+    const boundsIssue = rangeIssue(instruction, rows.length - 1);
+    if (!boundsIssue && op !== "keep" && protectedCount[to + 1] - protectedCount[from] === to - from + 1) {
+      const reason = from === to ? "the entry is protected" : "every entry in the range is protected";
+      (rejected ??= []).push(`Line ${i + 1}: ${describeInstruction(instruction)}: ${reason}.`);
+      continue;
+    }
+    const issue = boundsIssue ?? (from < start ? `the target starts before start #${start}` : undefined);
     if (issue) {
       (skipped ??= []).push(`Line ${i + 1}: skipped ${op} ${targetLabel(match[2], match[3])}: ${issue}.`);
     } else {
@@ -169,6 +171,7 @@ export function parseScript(
 
   candidates.sort((a, b) => a.from - b.from);
   const conflicts = findConflicts(candidates);
-  if (conflicts) return { reason: conflicts, retry: "format" };
+  if (conflicts) (rejected ??= []).push(conflicts);
+  if (rejected) return { reason: rejected.join("\n"), retry: "format" };
   return { start, instructions: candidates, dropThinkLimit, summary, skipped: skipped?.join("\n") };
 }

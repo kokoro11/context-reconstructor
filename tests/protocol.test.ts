@@ -313,25 +313,40 @@ test("overlapping instructions reject the entire draft and identify the conflict
   });
 });
 
-test("skipped directives report their line, target, and reason", () => {
+test("edits aimed solely at protected entries reject the entire draft", () => {
   const session = history();
   session.appendMessage({ role: "system", timestamp: 7, content: "updated tool instructions" });
   session.appendMessage({ role: "system", timestamp: 8, content: "additional instructions" });
-  const rows = indexHistory(session.buildSessionProjection())!;
+  const rows = indexHistory(session.buildSessionProjection());
+  rows[5].protected = true;
+  const plan = resolvePlan([
+    "start #1", 'truncate #5 "Shorter answer."', "drop #7~8", "drop #0", "drop #2", "summary>", "Unapplied summary.",
+  ].join("\n"), rows);
+  assert.deepEqual(plan, {
+    retry: "format",
+    reason: [
+      "Line 2: truncate #5: the entry is protected.",
+      "Line 3: drop #7~8: every entry in the range is protected.",
+      "Line 4: drop #0: the entry is protected.",
+    ].join("\n"),
+  });
+});
+
+test("skipped directives report their line, target, and reason", () => {
+  const rows = indexHistory(history().buildSessionProjection());
   const script = [
-    "start #1", "drop #0", "drop #3~2", "truncate #7~8 16", "drop #99999999999999999999", "drop #2",
+    "start #2", "drop #1", "drop #3~2", "drop #99999999999999999999", "drop #2",
   ].join("\r\n");
   const plan = resolveEdits(script, rows);
   assert.deepEqual(plan.edits, [[rows[2].key, null]]);
   assert.equal(plan.warning, [
-    "Line 2: skipped drop #0: the target starts before start #1.",
+    "Line 2: skipped drop #1: the target starts before start #2.",
     "Line 3: skipped drop #3~2: the range starts after it ends.",
-    "Line 4: skipped truncate #7~8: every entry in the range is protected.",
-    "Line 5: skipped drop #99999999999999999999: the target is outside the index (#0~8).",
+    "Line 4: skipped drop #99999999999999999999: the target is outside the index (#0~6).",
   ].join("\n"));
   const rendered = renderHistory(rows, { changes: new Map(plan.edits) });
   assert.equal(rendered[0], rows[0].message);
-  assert.equal(rendered.at(-1), rows[8].message);
+  assert.equal(rendered[1], rows[1].message);
 });
 
 test("dropping only a result replays the call arguments as history", () => {

@@ -306,14 +306,21 @@ test("shows invalid tool arguments in chat and can apply a plan on the third att
 });
 
 test("manual reconstruction explains in chat why it kept the context unchanged or failed", async () => {
-  const { session, manager, faux, chat, renderEntry } = await fixture(false);
+  const { session, manager, faux, chat, renderEntry } = await fixture(false, undefined, {
+    "context-reconstructor": { protectedMessages: ["ASSISTANT"] },
+  });
   try {
     let outgoing!: TranscriptContext;
+    const rejectedDraft = 'start #0\ndrop #1\ntruncate #2 "Replacement text."\nsummary>\nUnapplied summary.';
     faux.setResponses([
       fauxAssistantMessage(LONG_ANSWER),
       plan("start #2\nkeep #2"),
-      plan("start #0\ndrop #0"),
-      fauxAssistantMessage("The opening evidence looks useful."),
+      plan(rejectedDraft),
+      (context) => {
+        assert.match(userText(context), /Validation error: Line 3: truncate #2: the entry is protected\./);
+        assert.equal(manager.getBranch().some((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE), false);
+        return fauxAssistantMessage("The opening evidence looks useful.");
+      },
       fauxAssistantMessage("", { stopReason: "error", errorMessage: "Scripted provider failure." }),
       (context) => { outgoing = context; return fauxAssistantMessage("continued"); },
     ]);
@@ -325,16 +332,18 @@ test("manual reconstruction explains in chat why it kept the context unchanged o
     assert.match(chat.at(-1) ?? "", /ctrl\+o.*edit plan/i);
     assert.match(renderEntry(manager.getLeafEntry()!, true) ?? "", /start #2\nkeep #2/);
     await session.prompt("/reconstruct");
-    const skipped = manager.getBranch().find((entry) => renderEntry(entry)?.includes("Line 2: skipped drop #0: the entry is protected."));
+    const rejected = manager.getBranch().find((entry) =>
+      renderEntry(entry)?.includes("Attempt 1/3 rejected: Line 3: truncate #2: the entry is protected."));
     const missing = manager.getBranch().find((entry) => renderEntry(entry)?.includes("did not return an edit plan"));
-    assert.ok(skipped);
-    assert.match(renderEntry(skipped, true) ?? "", /start #0\ndrop #0/);
+    assert.ok(rejected);
+    assert.ok(renderEntry(rejected, true, 2048)?.endsWith(rejectedDraft));
     assert.ok(missing);
     assert.match(renderEntry(missing, true) ?? "", /The opening evidence looks useful/);
     assert.match(chat.at(-1) ?? "", /Reconstruction failed: Scripted provider failure/);
     assert.equal(faux.getPendingResponseCount(), 1);
     await session.prompt("continue");
     assert.equal(answerText(outgoing), LONG_ANSWER);
+    assert.equal(userText(outgoing), "initial request\ncontinue");
   } finally {
     session.dispose();
   }

@@ -30,7 +30,7 @@ for (const trigger of [
             "This is not a user message! You should reconstruct now.\nCompaction Hint:\n",
           ));
           assert.match(userText(context), /^#1 USER \[protected\] "first request"$/m);
-          return fauxAssistantMessage(fauxToolCall("reconstruct", { input: 'start #1\ndrop #1\ntruncate #2 "evidence"' }));
+          return fauxAssistantMessage(fauxToolCall("reconstruct", { input: 'start #2\ntruncate #2 "evidence"' }));
         },
         (context) => { outgoing = context; return fauxAssistantMessage("continued"); },
       ]);
@@ -333,7 +333,7 @@ test("tool mode reports progress and outcomes without tool previews or changes t
         assert.equal(manager.getBranch().some((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE), false);
         return fauxAssistantMessage([
           fauxToolCall("reconstruct", {
-            input: 'start #0\ndrop #0\ndrop #1\ntruncate #2 "short evidence"\ndrop #999\nsummary>\nremaining work',
+            input: 'start #0\ntruncate #2 "short evidence"\ndrop #999\nsummary>\nremaining work',
           }, { id: "apply" }),
           fauxToolCall("lookup", {}, { id: "same-batch" }),
         ]);
@@ -371,8 +371,7 @@ test("tool mode reports progress and outcomes without tool previews or changes t
     assert.ok(applied?.role === "toolResult");
     assert.equal(applied.toolCallId, "apply");
     assert.equal(applied.isError, false);
-    assert.match(contentText(applied.content), /Context partially reconstructed\..*Line 2: skipped drop #0: the entry is protected\./s);
-    assert.match(contentText(applied.content), /Line 5: skipped drop #999: the target is outside the index \(#0~3\)\./);
+    assert.match(contentText(applied.content), /Context partially reconstructed\..*Line 3: skipped drop #999: the target is outside the index \(#0~3\)\./s);
     assert.ok(other?.role === "toolResult");
     assert.equal(other.toolCallId, "same-batch");
     assert.ok(summary?.role === "user");
