@@ -28,7 +28,7 @@ export function registerHintPreview(pi: ExtensionAPI, getSettings: () => Reconst
         return;
       }
       // Pi renders info notices in dim text in the chat, outside the session transcript.
-      ctx.ui.notify(plainText(prompt.input), "info");
+      if (prompt.hint) ctx.ui.notify(plainText(prompt.hint), "info");
     },
   });
 }

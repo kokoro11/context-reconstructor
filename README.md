@@ -12,7 +12,7 @@ pi -e .
 
 Run `/reconstruct` to edit the current context or `/reconstruct keep the test failures and open decisions` to give the model a focus. Use `pi install -l .` to enable the extension for the project.
 
-Run `/reconstruct-ctx` in Pi's terminal to preview the current branch's compaction hint as dim text in the conversation. Pi does not save the preview to the session or send it to the model.
+Run `/reconstruct-ctx` in Pi's terminal to show just the current branch's indexed history as dim text in the conversation. Pi does not save the preview to the session or send it to the model.
 
 Progress and results appear as `[reconstruct]` cards in the Pi conversation. Results show edit and summary counts, the estimated token change, and the compression percentage. Use Pi's expand key (`Ctrl+O` by default) to see a planning request, an edit plan, or a rejected reply. The model gets up to three attempts to produce a valid script. Connection failures follow Pi's retry settings. Edits take effect on your next model request.
 
@@ -55,25 +55,26 @@ Manual and automatic reconstruction use a separate planning request with prompt 
 
 ## How edits work
 
-For each reconstruction, the model sees roles, estimated token counts, and previews of up to 128 UTF-8 bytes per entry. Each preview uses the quote style that needs the fewest escapes. Protected entries still show previews, except `SYSTEM`. Index numbers are temporary and may change after reconstruction. The model submits instructions like these:
+For each reconstruction, the model sees roles, estimated token counts, and previews of up to 128 UTF-8 bytes from the first line of each entry. Previews start with a colon and use no escapes. The protected `#0 SYSTEM` row is omitted; other entries keep their indices. Index numbers are temporary and may change after reconstruction. The model submits instructions like these:
 
 ```text
-start #3
-truncate #3~4 1000
-truncate #5 "Verified the new cache key."
-drop #6
-keep #7~8
+#3 start
+drop_all_think 1000
+#3~4 truncate 1000
+#5 truncate :Verified the new cache key.
+#6 drop
+#7~8 keep
 summary>
 The next step is to test the resumed session.
 ```
 
 The model replies with the Edit-Script as plain text. The extension validates it before applying any edits.
 
-- `start` preserves every earlier entry exactly, giving the provider a stable prefix for prompt caching.
+- `#N start` preserves every earlier entry exactly, giving the provider a stable prefix for prompt caching.
 - `keep` retains the original entry, and `drop` removes the selected entries.
-- `drop_all_think n` removes unprotected `THINK` blocks above `n` tokens from the `start` index onward. Use a nonnegative integer. Only the last valid line takes effect. `keep` and quoted summary replacements take precedence.
-- `truncate` requires a nonnegative integer or quoted text. A number sets the UTF-8 byte limit for each entry, excluding the truncation marker. Text in single quotes, double quotes, or backticks replaces one entry or replaces a range's editable entries with one summary at the first editable slot. Write `\n` for a newline and use a backslash to escape the matching quote within the text.
-- `THINK` entries stay whole. Numeric `truncate` drops a `THINK` entry when its indexed token count exceeds the specified limit, including within a range. Quoted `truncate` replaces even a single `THINK` entry with a `SUMMARY`. An opaque `THINK` entry shows a preview only if the provider supplies readable text.
+- `drop_all_think n` is optional and may appear once, immediately after `start`. It removes unprotected `THINK` blocks above `n` tokens from the start index onward. Use a nonnegative integer. `keep` and text replacements take precedence.
+- `truncate` takes a nonnegative integer or `:text`. A number sets the UTF-8 byte limit per entry, excluding the truncation marker. Text after `:` runs to the end of the line, with quotes and backslashes taken literally. It replaces one entry or replaces a range's editable entries with one summary at the first editable slot.
+- `THINK` entries stay whole. Numeric `truncate` drops a `THINK` entry when its indexed token count exceeds the specified limit. Text replacement turns even a single `THINK` entry into a `SUMMARY`. An opaque `THINK` entry shows a preview only if the provider supplies readable text.
 - `summary>` appends a multiline summary. Previous summaries appear in the next index and can be edited again.
 - `<<<fail_current_reconstruct>>>` anywhere in the script, including in a replacement or summary, rejects the entire draft and asks for a fresh plan with the history index.
 
@@ -81,4 +82,4 @@ Reconstruction summaries are sent as `user` messages wrapped in `<context_summar
 
 You can drop a call, its result, or linked signed thinking separately. The surviving calls and results keep their content and are sent as ordinary history. If that would change an entry before `start`, the draft is rejected and the model is asked to move `start` earlier or keep the exchange intact.
 
-Unlisted entries stay intact unless `drop_all_think` applies. Ranges skip protected entries and edit the rest. Edits aimed solely at protected entries, overlapping ranges, and malformed instructions reject the entire draft and request a correction. Skipped edits report the line, target, and reason. Automatic reconstruction also protects the latest user message and applies only edits that reduce the estimated context size.
+Unlisted entries stay intact unless `drop_all_think` applies. Use `#N op` or `#N~M op` for indexed edits, in ascending order without overlap. Ranges skip protected entries and edit the rest. Edits aimed solely at protected entries and malformed instructions reject the entire draft and request a correction. Skipped edits report the line, target, and reason. Automatic reconstruction also protects the latest user message and applies only edits that reduce the estimated context size.

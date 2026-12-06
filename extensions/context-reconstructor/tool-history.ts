@@ -94,7 +94,7 @@ export function planToolHistory(
     }
     if (earliest < start) {
       return {
-        reason: `#${earliest} ${rows[earliest].role} needs to be sent as history, but start #${start} preserves it unchanged. Set start at or before #${earliest}, or keep the tool exchange intact.`,
+      reason: `#${earliest} ${rows[earliest].role} needs to be sent as history, but #${start} start preserves it unchanged. Use #${earliest} start or earlier, or keep the tool exchange intact.`,
         retry: "rewrite",
       };
     }

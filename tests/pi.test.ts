@@ -39,14 +39,14 @@ test("automatic reconstruction replaces a rejected draft before sending the edit
         requests.push(context);
         planningLevels.push(options?.reasoning);
         assertRequestCard(renderEntry(manager.getLeafEntry()!, true, 2048), context);
-        return plan('start #2\ntruncate #2 "discarded evidence"\nsummary>\n<<<fail_current_reconstruct>>>');
+        return plan('#2 start\n#2 truncate :discarded evidence\nsummary>\n<<<fail_current_reconstruct>>>');
       },
       (context, options) => {
         requests.push(context);
         planningLevels.push(options?.reasoning);
         assertRequestCard(renderEntry(manager.getLeafEntry()!, true, 2048), context);
         assert.equal(manager.getBranch().some((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE), false);
-        return plan('start #2\ntruncate #2 "short evidence"\nsummary>\nimportant fact');
+        return plan('#2 start\n#2 truncate :short evidence\nsummary>\nimportant fact');
       },
       (context) => { requests.push(context); return fauxAssistantMessage("finished"); },
     ]);
@@ -55,11 +55,11 @@ test("automatic reconstruction replaces a rejected draft before sending the edit
     assert.deepEqual(planningLevels, ["medium", "medium"]);
     assert.equal(faux.getPendingResponseCount(), 0);
     const hint = userText(requests[1]);
-    assert.match(hint, /^#0 SYSTEM \[protected\]$/m);
-    assert.match(hint, /^#1 USER \[protected\] "original request"$/m);
-    const preview = /^#2 ASSISTANT \[\d+ tok\] (".*")$/m.exec(hint)?.[1];
+    assert.doesNotMatch(hint, /^#0 SYSTEM/m);
+    assert.match(hint, /^#1 USER \[protected\] :original request$/m);
+    const preview = /^#2 ASSISTANT \[\d+ tok\] :(.*)$/m.exec(hint)?.[1];
     assert.ok(preview);
-    assert.equal(JSON.parse(preview), "large evidence " + "🦉".repeat(28) + "...");
+    assert.equal(preview, "large evidence " + "🦉".repeat(28) + "...");
     assert.deepEqual(requests[1].messages[0].role, "system");
     const rewrite = userText(requests[2]);
     assert.match(rewrite, /write a new edit-script from scratch/i);
@@ -85,7 +85,7 @@ test("inline and tail summaries are sent as separate user messages in place", as
     let outgoing!: TranscriptContext;
     faux.setResponses([
       fauxAssistantMessage([fauxThinking(LONG_ANSWER), fauxText("Keep the answer.")]),
-      plan('start #2\ntruncate #2 "Inline summary."\nsummary>\nTail summary.'),
+      plan('#2 start\n#2 truncate :Inline summary.\nsummary>\nTail summary.'),
       (context) => { outgoing = context; return fauxAssistantMessage("continued"); },
     ]);
     await session.prompt("Initial request.");
@@ -111,7 +111,7 @@ test("manual edits survive restart, reindex summaries, and stay on the branch th
   try {
     first.faux.setResponses([
       fauxAssistantMessage(LONG_ANSWER),
-      plan('start #2\ntruncate #2 "manual evidence"\nsummary>\nfirst summary'),
+      plan('#2 start\n#2 truncate :manual evidence\nsummary>\nfirst summary'),
     ]);
     await first.session.prompt("initial request");
     forkPoint = first.manager.getLeafId()!;
@@ -130,10 +130,10 @@ test("manual edits survive restart, reindex summaries, and stay on the branch th
     assert.doesNotMatch(renderEntry(savedCard) ?? "", /first summary/);
     assert.match(renderEntry(savedCard, true, 2048) ?? "", /-\d+ tokens, [\d.]+% compressed/);
     const expanded = renderEntry(savedCard, true) ?? "";
-    assert.ok(expanded.includes('start #2\ntruncate #2 "manual evidence"\nsummary>\nfirst summary'));
+    assert.ok(expanded.includes('#2 start\n#2 truncate :manual evidence\nsummary>\nfirst summary'));
     const requests: TranscriptContext[] = [];
     faux.setResponses([
-      (context) => { requests.push(context); return plan("start #3\ndrop #3"); },
+      (context) => { requests.push(context); return plan("#3 start\n#3 drop"); },
       (context) => { requests.push(context); return fauxAssistantMessage("on the edited branch"); },
       (context) => { requests.push(context); return fauxAssistantMessage("on the original branch"); },
     ]);
@@ -142,7 +142,7 @@ test("manual edits survive restart, reindex summaries, and stay on the branch th
     await session.navigateTree(forkPoint);
     await session.prompt("continue there");
 
-    assert.match(userText(requests[0]), /#3 SUMMARY \[\d+ tok\] "first summary"/);
+    assert.match(userText(requests[0]), /#3 SUMMARY \[\d+ tok\] :first summary/);
     assert.doesNotMatch(userText(requests[1]), /first summary/);
     assert.equal(answerText(requests[1]), "manual evidence");
     assert.equal(answerText(requests[2]), LONG_ANSWER);
@@ -166,7 +166,7 @@ test("manual progress shows the complete model request and the result directly s
         assert.ok(userText(context).startsWith(
           'User focus: "keep the evidence"\n\nCompaction Hint:\n',
         ));
-        return fauxAssistantMessage('```text\nstart #2\ntruncate #2 "short evidence"\n```');
+        return fauxAssistantMessage('```text\n#2 start\n#2 truncate :short evidence\n```');
       },
       (context) => { outgoing = context; return fauxAssistantMessage("continued"); },
     ]);
@@ -180,7 +180,7 @@ test("manual progress shows the complete model request and the result directly s
     assert.match(chatDuringPlanning ?? "", /\[reconstruct\].*ctrl\+o.*request/);
     assert.equal(renderEntry(manager.getLeafEntry()!, true, 2048),
       '[reconstruct] Context reconstructed: 0 entries dropped, 1 entry truncated; 2 entries kept, 0 summaries written; ' +
-      `-3 tokens, ${Number((300 / originalTokens).toFixed(1))}% compressed.\n\nstart #2\ntruncate #2 "short evidence"`);
+      `-3 tokens, ${Number((300 / originalTokens).toFixed(1))}% compressed.\n\n#2 start\n#2 truncate :short evidence`);
     await session.prompt("continue");
     assert.equal(answerText(outgoing), "short evidence");
     assert.equal(userText(outgoing), "initial request\ncontinue");
@@ -217,7 +217,7 @@ test("independent planning honors Pi retries and provider options with its cache
       plannerSessions.push(options.sessionId);
       return plannerSessions.length === 1
         ? fauxAssistantMessage("", { stopReason: "error", errorMessage: "Service unavailable" })
-        : plan('start #2\ntruncate #2 "Checks passed."');
+        : plan('#2 start\n#2 truncate :Checks passed.');
     };
     faux.setResponses([
       (_context, options) => {
@@ -243,7 +243,7 @@ test("independent planning honors Pi retries and provider options with its cache
   }
 });
 
-test("reconstruct-ctx posts an info notice without sending it or adding session entries", async () => {
+test("reconstruct-ctx shows only indexed rows without sending them or adding session entries", async () => {
   const { session, manager, faux, errors } = await fixture(false, undefined, {
     "context-reconstructor": { protectedMessages: ["USER"] },
   });
@@ -258,17 +258,17 @@ test("reconstruct-ctx posts an info notice without sending it or adding session 
     faux.setResponses([
       fauxAssistantMessage("Evidence for the planner."),
       (context) => {
-        assert.equal(preview, userText(context));
-        return plan("start #2\nkeep #2");
+        assert.equal(userText(context), `User focus: "focus on evidence"\n\nCompaction Hint:\n${preview}`);
+        return plan("#2 start\n#2 keep");
       },
     ]);
     await session.prompt("initial request");
     const entriesBefore = manager.getEntries().slice();
-    await session.prompt("/reconstruct-ctx");
-    assert.match(preview, /^#1 USER \[protected\] "initial request"$/m);
+    await session.prompt("/reconstruct-ctx focus on evidence");
+    assert.match(preview, /^#1 USER \[protected\] :initial request\n#2 ASSISTANT \[\d+ tok\] :Evidence for the planner\.$/);
     assert.deepEqual(manager.getEntries(), entriesBefore);
     assert.equal(faux.getPendingResponseCount(), 1);
-    await session.prompt("/reconstruct");
+    await session.prompt("/reconstruct focus on evidence");
     assert.equal(faux.getPendingResponseCount(), 0);
     assert.deepEqual(errors, []);
   } finally {
@@ -284,7 +284,7 @@ test("dropping a tool call preserves the unlisted result as history", async () =
       fauxAssistantMessage([fauxThinking("look up the record"), fauxToolCall("lookup", {}, { id: "lookup" })]),
       fauxAssistantMessage("No result yet."),
       fauxAssistantMessage("This note can be removed."),
-      plan("start #0\ndrop #1~3\ndrop #6~7\nsummary>\nCheck the record later."),
+      plan("#0 start\n#1~3 drop\n#6~7 drop\nsummary>\nCheck the record later."),
       (context) => { outgoing = context; return fauxAssistantMessage("continued"); },
     ]);
     await session.prompt("Check the record.");
@@ -310,11 +310,11 @@ test("retries a result deletion that would reformat a call before start", async 
     faux.setResponses([
       fauxAssistantMessage(fauxToolCall("lookup", {}, { id: "lookup" })),
       fauxAssistantMessage("The lookup finished."),
-      plan("start #3\ndrop #3\nsummary>\nDiscard this draft."),
+      plan("#3 start\n#3 drop\nsummary>\nDiscard this draft."),
       (context) => {
-        assert.match(userText(context), /#2 TOOLCALL.*Set start at or before #2/);
+        assert.match(userText(context), /#2 TOOLCALL.*Use #2 start or earlier/);
         assert.equal(manager.getBranch().some((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE), false);
-        return plan("start #2\ndrop #3");
+        return plan("#2 start\n#3 drop");
       },
       (context) => { outgoing = context; return fauxAssistantMessage("continued"); },
     ]);
@@ -338,16 +338,16 @@ test("rejects tool calls and unfinished scripts before applying a complete text 
       fauxAssistantMessage(LONG_ANSWER),
       fauxAssistantMessage([
         fauxText("Here is the draft."),
-        fauxToolCall("reconstruct", { input: "start #2\ndrop #2" }),
+        fauxToolCall("reconstruct", { input: "#2 start\n#2 drop" }),
       ], { stopReason: "toolUse" }),
       (context) => {
         assert.match(userText(context), /did not finish the edit plan/);
-        return fauxAssistantMessage("start #2\ndrop #2", { stopReason: "length" });
+        return fauxAssistantMessage("#2 start\n#2 drop", { stopReason: "length" });
       },
       (context) => {
         assert.match(userText(context), /output limit/);
         assert.equal(manager.getBranch().some((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE), false);
-        return fauxAssistantMessage([fauxThinking("internal thoughts"), fauxText('start #2\ntruncate #2 "usable evidence"')]);
+        return fauxAssistantMessage([fauxThinking("internal thoughts"), fauxText('#2 start\n#2 truncate :usable evidence')]);
       },
       (context) => { outgoing = context; return fauxAssistantMessage("continued"); },
     ]);
@@ -372,13 +372,13 @@ test("manual reconstruction explains in chat why it kept the context unchanged o
   });
   try {
     let outgoing!: TranscriptContext;
-    const rejectedDraft = 'start #0\ndrop #1\ntruncate #2 "Replacement text."\nsummary>\nUnapplied summary.';
+    const rejectedDraft = '#0 start\n#1 drop\n#2 truncate :Replacement text.\nsummary>\nUnapplied summary.';
     faux.setResponses([
       fauxAssistantMessage(LONG_ANSWER),
-      plan("start #2\nkeep #2"),
+      plan("#2 start\n#2 keep"),
       plan(rejectedDraft),
       (context) => {
-        assert.match(userText(context), /Validation error: Line 3: truncate #2: the entry is protected\./);
+        assert.match(userText(context), /Validation error: Line 3: #2 truncate: the entry is protected\./);
         assert.equal(manager.getBranch().some((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE), false);
         return fauxAssistantMessage("The opening evidence looks useful.");
       },
@@ -391,10 +391,10 @@ test("manual reconstruction explains in chat why it kept the context unchanged o
     await session.prompt("/reconstruct");
     assert.match(chat.at(-1) ?? "", /model chose to keep/i);
     assert.match(chat.at(-1) ?? "", /ctrl\+o.*edit plan/i);
-    assert.match(renderEntry(manager.getLeafEntry()!, true) ?? "", /start #2\nkeep #2/);
+    assert.match(renderEntry(manager.getLeafEntry()!, true) ?? "", /#2 start\n#2 keep/);
     await session.prompt("/reconstruct");
     const rejected = manager.getBranch().find((entry) =>
-      renderEntry(entry)?.includes("Attempt 1/3 rejected: Line 3: truncate #2: the entry is protected."));
+      renderEntry(entry)?.includes("Attempt 1/3 rejected: Line 3: #2 truncate: the entry is protected."));
     const missing = manager.getBranch().find((entry) => renderEntry(entry)?.includes("did not return an edit plan"));
     assert.ok(rejected);
     assert.ok(renderEntry(rejected, true, 2048)?.endsWith(rejectedDraft));
@@ -421,13 +421,13 @@ test("opaque THINK rows show only provider text, when available, in the planning
         { ...fauxThinking(""), thinkingSignature: "signature-without-text" },
         { ...fauxThinking("[Reasoning redacted]Supplied reasoning summary."), ...opaque },
       ]),
-      (context) => { hint = userText(context); return plan("start #2\nkeep #2~4"); },
+      (context) => { hint = userText(context); return plan("#2 start\n#2~4 keep"); },
     ]);
     await session.prompt("initial request");
     await session.prompt("/reconstruct");
     assert.match(hint, /^#2 THINK \[0 tok\]$/m);
     assert.match(hint, /^#3 THINK \[0 tok\]$/m);
-    assert.match(hint, /^#4 THINK \[\d+ tok\] "Supplied reasoning summary\."$/m);
+    assert.match(hint, /^#4 THINK \[\d+ tok\] :Supplied reasoning summary\.$/m);
     assert.doesNotMatch(hint, /Reasoning redacted|opaque-provider-payload|signature-without-text/);
     assert.deepEqual(errors, []);
   } finally {
@@ -451,7 +451,7 @@ test("automatic reconstruction sends a summary in place of opaque THINK", async 
   });
   const { session, faux, errors, chat } = await fixture(true, seed.manager);
   try {
-    const draft = 'start #2\ntruncate #2 "The cache key was verified."';
+    const draft = '#2 start\n#2 truncate :The cache key was verified.';
     let outgoing: TranscriptContext | undefined;
     const reply = (context: TranscriptContext) => {
       if (userText(context).includes("Compaction Hint:")) {
@@ -479,8 +479,8 @@ test("automatic reconstruction sends a summary in place of opaque THINK", async 
 
 test("requests one format correction before applying a plan without a start line", async () => {
   const { session, manager, faux, chat, renderEntry } = await fixture(false);
-  const broken = "keep #0\ndrop #1~#2\nsummary>\nThe earlier exchange is complete.";
-  const corrected = "start #1\ndrop #1~#2\nsummary>\nThe earlier exchange is complete.";
+  const broken = "#0 keep\n#1~2 drop\nsummary>\nThe earlier exchange is complete.";
+  const corrected = "#1 start\n#1~2 drop\nsummary>\nThe earlier exchange is complete.";
   try {
     const requests: TranscriptContext[] = [];
     const planningLevels: (string | undefined)[] = [];
@@ -490,7 +490,7 @@ test("requests one format correction before applying a plan without a start line
       (context, options) => {
         planningLevels.push(options?.reasoning);
         assertRequestCard(renderEntry(manager.getLeafEntry()!, true, 2048), context);
-        assert.match(userText(context), /first line must be start #N/i);
+        assert.match(userText(context), /first line must be #N start/i);
         assert.ok(userText(context).includes(broken));
         assert.equal(manager.getBranch().some((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE), false);
         return plan(corrected);
@@ -519,14 +519,14 @@ test("keeps the original history after three plans without a start line", async 
     let outgoing!: TranscriptContext;
     faux.setResponses([
       fauxAssistantMessage(LONG_ANSWER),
-      fauxAssistantMessage("drop #2"),
-      plan("keep #0\ndrop #2"),
-      plan("keep #0\ndrop #2"),
+      fauxAssistantMessage("#2 drop"),
+      plan("#0 keep\n#2 drop"),
+      plan("#0 keep\n#2 drop"),
       (context) => { outgoing = context; return fauxAssistantMessage("continued"); },
     ]);
     await session.prompt("initial request");
     await session.prompt("/reconstruct");
-    assert.match(chat.at(-1) ?? "", /first line must be start #N/i);
+    assert.match(chat.at(-1) ?? "", /first line must be #N start/i);
     assert.equal(faux.getPendingResponseCount(), 1);
     assert.equal(manager.getBranch().some((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE), false);
     await session.prompt("continue");
@@ -543,14 +543,14 @@ test("a standalone rejection marker requests one fresh draft and a second reject
     let outgoing!: TranscriptContext;
     faux.setResponses([
       fauxAssistantMessage(LONG_ANSWER),
-      plan("drop #2"),
+      plan("#2 drop"),
       fauxAssistantMessage(marker),
       (context) => {
         const input = userText(context);
         assert.match(input, /write a new edit-script from scratch/i);
         assert.match(input, /User focus: "keep the evidence"/);
         assert.match(input, /#2 ASSISTANT/);
-        return fauxAssistantMessage(`\`\`\`text\nstart #2\ndrop #2\nsummary>\n${marker}\n\`\`\``);
+        return fauxAssistantMessage(`\`\`\`text\n#2 start\n#2 drop\nsummary>\n${marker}\n\`\`\``);
       },
       (context) => { outgoing = context; return fauxAssistantMessage("continued"); },
     ]);
@@ -582,7 +582,7 @@ test("discard an in-flight plan when the active branch changes", async () => {
     const reconstruction = session.prompt("/reconstruct");
     await started;
     await session.navigateTree(original);
-    finish(plan("start #1\ndrop #1"));
+    finish(plan("#1 start\n#1 drop"));
     await reconstruction;
 
     assert.equal(manager.getEntries().some((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE), false);

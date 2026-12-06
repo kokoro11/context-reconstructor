@@ -25,8 +25,8 @@ test("the default trigger uses the model's reserve and leaves recent assistant e
         return fauxAssistantMessage(newest);
       },
       (context) => {
-        assert.match(userText(context), /^#4 ASSISTANT \[\d+ tok\] "Recent evidence/m);
-        return fauxAssistantMessage("start #4\ndrop #4");
+        assert.match(userText(context), /^#4 ASSISTANT \[\d+ tok\] :Recent evidence/m);
+        return fauxAssistantMessage("#4 start\n#4 drop");
       },
       (context) => {
         assert.equal(answerText(context), older);
@@ -59,8 +59,8 @@ for (const trigger of [
         fauxAssistantMessage(LONG_ANSWER),
         (context) => {
           assert.ok(userText(context).startsWith("Compaction Hint:\n"));
-          assert.match(userText(context), /^#1 USER \[protected\] "first request"$/m);
-          return fauxAssistantMessage('start #2\ntruncate #2 "evidence"');
+          assert.match(userText(context), /^#1 USER \[protected\] :first request$/m);
+          return fauxAssistantMessage('#2 start\n#2 truncate :evidence');
         },
         (context) => { outgoing = context; return fauxAssistantMessage("continued"); },
       ]);
@@ -87,7 +87,7 @@ for (const noMidRunTrigger of [undefined, false]) {
         const text = userText(context);
         if (text.includes("Compaction Hint:")) {
           calls.push("plan");
-          return fauxAssistantMessage("start #2\ndrop #2");
+          return fauxAssistantMessage("#2 start\n#2 drop");
         }
         assert.ok(context.messages.some((message) => message.role === "toolResult"));
         const followUp = text.includes("follow-up request");
@@ -126,7 +126,7 @@ test("never disables automatic runs while manual planning uses the custom guide 
       (context) => { outgoing = context; return fauxAssistantMessage("continued"); },
       (context) => {
         planner = context;
-        return fauxAssistantMessage("start #2\nkeep #2");
+        return fauxAssistantMessage("#2 start\n#2 keep");
       },
     ]);
     await session.prompt("first request");
@@ -158,10 +158,10 @@ test("manual reconstruction protects configured roles and both entries for the n
         fauxToolCall("lookup_other", {}, { id: "other" }),
       ]),
       fauxAssistantMessage("Keep the answer."),
-      fauxAssistantMessage("start #0\nsummary>\nKeep the summary."),
+      fauxAssistantMessage("#0 start\nsummary>\nKeep the summary."),
       (context) => {
         hint = userText(context);
-        return fauxAssistantMessage("start #1\ndrop #1~8");
+        return fauxAssistantMessage("#1 start\n#1~8 drop");
       },
       (context) => { outgoing = context; return fauxAssistantMessage("continued"); },
     ]);
@@ -183,12 +183,11 @@ test("manual reconstruction protects configured roles and both entries for the n
     assert.deepEqual(results.map((message) => message.toolName), ["lookup"]);
     const lines = hint.split("\n");
     for (const row of [
-      "#0 SYSTEM [protected]",
-      '#1 USER [protected] "Keep the request."',
-      '#3 TOOLCALL [protected] "lookup {}"',
-      `#5 TOOLRESULT [protected] ${JSON.stringify(contentText(results[0].content))}`,
-      '#7 ASSISTANT [protected] "Keep the answer."',
-      '#8 SUMMARY [protected] "Keep the summary."',
+      "#1 USER [protected] :Keep the request.",
+      "#3 TOOLCALL [protected] :lookup {}",
+      `#5 TOOLRESULT [protected] :${contentText(results[0].content)}`,
+      "#7 ASSISTANT [protected] :Keep the answer.",
+      "#8 SUMMARY [protected] :Keep the summary.",
     ]) {
       assert.ok(lines.includes(row), hint);
     }

@@ -38,7 +38,7 @@ export function resolvePlan(
   };
   for (const instruction of instructions) {
     const { op, from, to } = instruction;
-    // Apply the bulk limit between explicit ranges. Keep and quoted replacements
+    // Apply the bulk limit between explicit ranges. Keep and text replacements
     // take precedence; numeric truncation can lower the limit for its own range.
     dropThinkingBefore(from);
     next = to + 1;
