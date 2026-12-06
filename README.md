@@ -54,7 +54,7 @@ The trigger sets the context size above which reconstruction is requested:
 
 With `toolMode: true`, Pi offers the `reconstruct` tool with its instructions in the system prompt. At the threshold, the model receives a compaction hint and can apply an Edit-Script before continuing its task. It can also request an index to reconstruct on its own. With `toolMode: false` (the default), the automatic trigger uses a separate planning request.
 
-In either mode, `/reconstruct` plans and applies edits while Pi is idle without starting an assistant turn. In tool mode the planning request reuses the conversation's system and tools and shows the hint in an expandable chat card.
+In either mode, `/reconstruct` plans and applies edits while Pi is idle without starting an assistant turn. Planning requests use Pi's current thinking level, including for automatic reconstruction and retries. In tool mode the manual planning request reuses the conversation's system and tools and shows the hint in an expandable chat card.
 
 ## How edits work
 

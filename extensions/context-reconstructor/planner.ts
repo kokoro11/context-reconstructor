@@ -146,10 +146,12 @@ async function submitScript(
   const request = normalizeContext(base ? { messages: [...base, prompt] }
     : { systemPrompt, messages: [prompt], tools: [TOOL] });
   onRequest?.(request, input);
+  const thinkingLevel = ctx.thinkingLevel;
+  const reasoning = thinkingLevel === "off" ? undefined : thinkingLevel;
   let response: AssistantMessage;
   try {
     response = await ctx.modelRegistry.streamSimple(
-      model, request, { signal, maxTokens, cacheRetention: "none", sessionId: uuidv7() },
+      model, request, { signal, maxTokens, reasoning, cacheRetention: "none", sessionId: uuidv7() },
     ).result();
   } catch (error) {
     signal.throwIfAborted();

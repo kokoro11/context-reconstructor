@@ -15,9 +15,10 @@ export async function fixture(automatic: boolean, previous?: SessionManager, con
   mkdirSync(".temp", { recursive: true });
   const cwd = previous?.getCwd() ?? mkdtempSync(resolve(".temp", "pi-test-"));
   const agentDir = join(cwd, "agent");
-  const faux = fauxProvider({ models: [{ id: "editor", contextWindow: 8192, maxTokens: 2048 }] });
+  const faux = fauxProvider({ models: [{ id: "editor", reasoning: true, contextWindow: 8192, maxTokens: 2048 }] });
   const defaults = {
     compaction: { enabled: automatic, reserveTokens: 6692, keepRecentTokens: 200 },
+    defaultThinkingLevel: "off" as const,
     retry: { enabled: false },
   };
   let settings: SettingsManager;

@@ -215,21 +215,26 @@ test("manual tool-mode reconstruction shows the hint without starting an assista
   });
   const requests: TranscriptContext[] = [];
   try {
+    let planningLevel: string | undefined = "not requested";
     faux.setResponses([
       (context) => { requests.push(context); return fauxAssistantMessage(LONG_ANSWER); },
-      (context) => {
+      (context, options) => {
         requests.push(context);
+        planningLevel = options?.reasoning;
         return fauxAssistantMessage(fauxToolCall("reconstruct", {
           input: 'start #2\ntruncate #2 "Keep the decisions."',
         }, { id: "apply-manual" }));
       },
       (context) => { requests.push(context); return fauxAssistantMessage("Continuing."); },
     ]);
+    session.setThinkingLevel("high");
     await session.prompt("Initial request.");
+    session.setThinkingLevel("off");
     const before = manager.buildSessionProjection().messages;
     await session.prompt("/reconstruct keep the decisions");
     await session.waitForIdle();
 
+    assert.equal(planningLevel, undefined);
     assert.deepEqual(manager.buildSessionProjection().messages, before);
     assert.equal(requests.length, 2);
     assert.equal(faux.getPendingResponseCount(), 1);

@@ -29,17 +29,21 @@ function assertRequestCard(card: string | undefined, context: TranscriptContext)
 test("automatic reconstruction replaces a rejected draft before sending the edited history", async () => {
   const { session, faux, manager, errors, chat, renderEntry } = await fixture(true);
   try {
+    session.setThinkingLevel("medium");
     const requests: TranscriptContext[] = [];
+    const planningLevels: (string | undefined)[] = [];
     const longAnswer = "large evidence " + "🦉".repeat(5000);
     faux.setResponses([
       (context) => { requests.push(context); return fauxAssistantMessage(longAnswer); },
-      (context) => {
+      (context, options) => {
         requests.push(context);
+        planningLevels.push(options?.reasoning);
         assertRequestCard(renderEntry(manager.getLeafEntry()!, true, 2048), context);
         return plan('start #2\ntruncate #2 "discarded evidence"\nsummary>\n<<<fail_current_reconstruct>>>');
       },
-      (context) => {
+      (context, options) => {
         requests.push(context);
+        planningLevels.push(options?.reasoning);
         assertRequestCard(renderEntry(manager.getLeafEntry()!, true, 2048), context);
         assert.equal(manager.getBranch().some((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE), false);
         return plan('start #2\ntruncate #2 "short evidence"\nsummary>\nimportant fact');
@@ -48,6 +52,7 @@ test("automatic reconstruction replaces a rejected draft before sending the edit
     ]);
     await session.prompt("original request");
     await session.prompt("new prompt");
+    assert.deepEqual(planningLevels, ["medium", "medium"]);
     assert.equal(faux.getPendingResponseCount(), 0);
     const hint = userText(requests[1]);
     assert.match(hint, /^#0 SYSTEM \[protected\]$/m);
@@ -422,10 +427,12 @@ test("requests one format correction before applying a plan without a start line
   const corrected = "start #1\ndrop #1~#2\nsummary>\nThe earlier exchange is complete.";
   try {
     const requests: TranscriptContext[] = [];
+    const planningLevels: (string | undefined)[] = [];
     faux.setResponses([
       (context) => { requests.push(context); return fauxAssistantMessage(LONG_ANSWER); },
-      plan(broken),
-      (context) => {
+      (_context, options) => { planningLevels.push(options?.reasoning); return plan(broken); },
+      (context, options) => {
+        planningLevels.push(options?.reasoning);
         assertRequestCard(renderEntry(manager.getLeafEntry()!, true, 2048), context);
         assert.match(userText(context), /first line must be start #N/i);
         assert.ok(userText(context).includes(broken));
@@ -435,7 +442,9 @@ test("requests one format correction before applying a plan without a start line
       (context) => { requests.push(context); return fauxAssistantMessage("continued"); },
     ]);
     await session.prompt("completed request");
+    session.setThinkingLevel("high");
     await session.prompt("/reconstruct");
+    assert.deepEqual(planningLevels, ["high", "high"]);
     assert.ok(chat.some((line) => /asking for a corrected plan/i.test(line)));
     assert.match(chat.at(-1) ?? "", /2 entries dropped/);
     await session.prompt("continue");
