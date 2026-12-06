@@ -16,6 +16,7 @@ const DETAILS = {
   summary: { label: "Context summary", hint: "to view summary" },
 } as const;
 export type CardDetail = { kind: keyof typeof DETAILS; text: string };
+export type ReconstructionOutcome = { status: "unchanged" | "cancelled" | "failed"; reason: string; detail?: CardDetail };
 type Notice = { text: string; tone: Tone; detail?: CardDetail };
 
 function card(
@@ -98,7 +99,22 @@ export function registerTranscript(pi: ExtensionAPI) {
     return card(options, theme, `${status}: ${parts.join(", ")}.`, "customMessageText", detail, record.warning);
   });
 
-  return (text: string, tone: Tone = "info", detail?: CardDetail): void => {
+  const notice = (text: string, tone: Tone = "info", detail?: CardDetail): void => {
     pi.appendEntry<Notice>(NOTICE_TYPE, { text, tone, detail });
   };
+  return {
+    notice,
+    index(text: string, headline = "Asking the model for an edit plan…") {
+      notice(headline, "info", { kind: "index", text });
+    },
+    retry(attempt: number, maxAttempts: number, reason: string, detail?: CardDetail) {
+      notice(`Attempt ${attempt}/${maxAttempts}: ${reason}`, "warning", detail);
+    },
+    finish({ status, reason, detail }: ReconstructionOutcome) {
+      if (status === "failed") notice(`Reconstruction failed: ${reason}`, "error", detail);
+      else notice(`Context unchanged: ${reason}`, "info", detail);
+    },
+  };
 }
+
+export type ReconstructionTranscript = ReturnType<typeof registerTranscript>;

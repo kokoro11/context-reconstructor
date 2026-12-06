@@ -18,11 +18,9 @@ import type { PlanRejection } from "./script.ts";
 import { DEFAULT_SETTINGS, readSettings, threshold } from "./settings.ts";
 import { RECONSTRUCT_TOOL } from "./tool-input.ts";
 import { registerToolMode } from "./tool-mode.ts";
-import { NOTICE_TYPE, registerTranscript, replyDetail, requestDetail, type CardDetail } from "./transcript.ts";
+import { NOTICE_TYPE, registerTranscript, replyDetail, requestDetail, type CardDetail, type ReconstructionOutcome } from "./transcript.ts";
 
-type Reconstruction =
-  | { status: "applied" }
-  | { status: "unchanged" | "cancelled" | "failed"; reason: string; detail?: CardDetail };
+type Reconstruction = { status: "applied" } | ReconstructionOutcome;
 
 function historyTip(manager: ExtensionContext["sessionManager"]): string | undefined {
   // Our notices and planner usage advance the leaf without changing the indexed history.
@@ -65,7 +63,8 @@ function recentUsage(messages: AgentMessage[], model: ExtensionContext["model"],
 }
 
 export default function contextReconstructor(pi: ExtensionAPI): void {
-  const notice = registerTranscript(pi);
+  const transcript = registerTranscript(pi);
+  const { notice } = transcript;
   const showRequest = (headline: string) => (request: TranscriptContext) => {
     notice(headline, "info", requestDetail(request));
   };
@@ -93,7 +92,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     const currentUser = rows.findLast((row) => row.role === "USER");
     if (currentUser) currentUser.protected = true;
     const result = await reconstruct(rows, ctx, "", estimate);
-    if (result.status === "failed" && !shuttingDown) notice(`Reconstruction failed: ${result.reason}`, "error", result.detail);
+    if (result.status === "failed" && !shuttingDown) transcript.finish(result);
     return result.status === "applied";
   }
 
@@ -178,7 +177,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
         const { reason } = rejection;
         if (!rejection.retry) return { status: "unchanged", reason, detail };
         if (attempt === MAX_PLAN_ATTEMPTS) return { status: "failed", reason, detail };
-        notice(`Attempt ${attempt}/${MAX_PLAN_ATTEMPTS}: ${reason}`, "warning", detail);
+        transcript.retry(attempt, MAX_PLAN_ATTEMPTS, reason, detail);
         retry = {
           // Provider errors can contain request diagnostics. Show them locally only.
           reason: !response || response.stopReason === "error" ? "The model request failed." : reason,
@@ -201,7 +200,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     restore(ctx);
     settings = readSettings(pi, (message) => notice(message, "warning"));
     if (settings.toolMode) {
-      toolMode = registerToolMode(pi, save);
+      toolMode = registerToolMode(pi, save, transcript);
       toolGuide = `This section is the manual for the reconstruct tool.\n\n${editGuide(settings.summaryGuide, true)}`;
     } else if (settings.noMidRunTrigger && settings.trigger.type !== "never") {
       pi.on("agent_before_settle", afterAssistant);
@@ -257,8 +256,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
       const rows = indexHistory(ctx.sessionManager.buildSessionProjection());
       const result = await reconstruct(rows, ctx, focus);
       if (shuttingDown || result.status === "applied") return;
-      if (result.status === "failed") notice(`Reconstruction failed: ${result.reason}`, "error", result.detail);
-      else notice(`Context unchanged: ${result.reason}`, "info", result.detail);
+      transcript.finish(result);
     },
   });
   registerHintPreview(pi, () => settings);
@@ -294,8 +292,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
         const hint = toolMode.openIndex();
         if (hint !== undefined) {
           const content = COMPACTION_HINT + hint + (manual?.focus ? `\n\nUser focus: ${JSON.stringify(manual.focus)}` : "");
-          const headline = manual ? "Asking the model for an edit plan…" : "Context threshold reached. Asking the model for an edit plan…";
-          notice(headline, "info", { kind: "index", text: content });
+          transcript.index(content, manual ? undefined : "Context threshold reached. Asking the model for an edit plan…");
           return {
             messages: [...messages, { role: "user", content, timestamp: Date.now() }],
           };

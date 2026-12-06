@@ -5,6 +5,8 @@ import { test } from "node:test";
 import { contentText, getCurrentSystemMessage, getSystemMessageText, type TranscriptContext } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
+import { initTheme, ToolExecutionComponent } from "@earendil-works/pi-coding-agent";
+import { ProcessTerminal, TuiMainScreen } from "@earendil-works/pi-tui";
 import { RECORD_TYPE } from "../extensions/context-reconstructor/history.ts";
 import { answerText, fixture, LONG_ANSWER, userText } from "./fixture.ts";
 
@@ -256,7 +258,7 @@ test("manual reconstruction sends and displays the compaction hint before the mo
   }
 });
 
-test("tool mode keeps the system and tools stable across a threshold and a model-driven edit", async () => {
+test("tool mode reports progress and outcomes without tool previews or changes to system or tools", async () => {
   const summaryGuide = "Write only the remaining work.";
   const { session, faux, manager, errors, chat } = await fixture(false, undefined, {
     "context-reconstructor": {
@@ -265,6 +267,14 @@ test("tool mode keeps the system and tools stable across a threshold and a model
   });
   const requests: TranscriptContext[] = [];
   try {
+    initTheme("dark", false);
+    const preview = new ToolExecutionComponent("reconstruct", "apply", { input: "start #2" }, undefined,
+      session.extensionRunner.getToolDefinition("reconstruct"), new TuiMainScreen(new ProcessTerminal()), manager.getCwd());
+    assert.deepEqual(preview.render(80), []);
+    preview.updateResult({ content: [{ type: "text", text: "Context reconstructed." }], isError: false });
+    preview.setExpanded(true);
+    assert.deepEqual(preview.render(80), []);
+
     faux.setResponses([
       (context) => { requests.push(context); return fauxAssistantMessage(LONG_ANSWER); },
       (context) => {
@@ -336,6 +346,9 @@ test("tool mode keeps the system and tools stable across a threshold and a model
     assert.match(contentText(stale.content), /No active compaction hint/);
     assert.equal(manager.getBranch().filter((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE).length, 1);
     assert.ok(chat.some((card) => /Context threshold reached/.test(card)));
+    assert.ok(chat.some((card) => /Attempt 1\/3: Line 2:.*drop/i.test(card)));
+    assert.ok(chat.some((card) => /Context partially reconstructed/.test(card)));
+    assert.ok(chat.some((card) => /Reconstruction failed: No active compaction hint/.test(card)));
     assert.deepEqual(errors, []);
   } finally {
     session.dispose();
@@ -343,7 +356,7 @@ test("tool mode keeps the system and tools stable across a threshold and a model
 });
 
 test("the model can request a compaction hint and submit a raw script below the threshold", async () => {
-  const { session, faux, errors } = await fixture(false, undefined, {
+  const { session, faux, errors, chat } = await fixture(false, undefined, {
     "context-reconstructor": { toolMode: true, trigger: { type: "never" } },
   });
   try {
@@ -369,6 +382,7 @@ test("the model can request a compaction hint and submit a raw script below the 
     await session.prompt("Continue.");
     assert.equal(faux.getPendingResponseCount(), 0);
     assert.equal(answerText(outgoing), "Short evidence.");
+    assert.ok(chat.some((card) => /Asking the model for an edit plan/.test(card)));
     assert.deepEqual(errors, []);
   } finally {
     session.dispose();
