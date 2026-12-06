@@ -14,7 +14,7 @@ Run `/reconstruct` to edit the current context or `/reconstruct keep the test fa
 
 Run `/reconstruct-ctx` in Pi's terminal to preview the current branch's compaction hint as dim text in the conversation. Pi does not save the preview to the session or send it to the model.
 
-Progress and results appear as `[reconstruct]` cards in the Pi conversation. Results show edit and summary counts, the estimated token change, and the compression percentage. Use Pi's expand key (`Ctrl+O` by default) to see a planning request, an edit plan, or a rejected reply with its tool arguments. Failed attempts are retried up to three attempts total. If all three fail, the context stays unchanged. Edits take effect on your next model request.
+Progress and results appear as `[reconstruct]` cards in the Pi conversation. Results show edit and summary counts, the estimated token change, and the compression percentage. Use Pi's expand key (`Ctrl+O` by default) to see a planning request, an edit plan, or a rejected reply with its tool arguments. The model gets up to three attempts to produce a valid script. Connection failures follow Pi's retry settings. Edits take effect on your next model request.
 
 While the extension is loaded, use `/reconstruct` in place of `/compact`. If a provider rejects an over-limit request, reconstruct and retry the prompt.
 
@@ -38,7 +38,7 @@ The trigger sets the context size above which reconstruction is requested:
 
 | `trigger.type` | `trigger.value` |
 | --- | --- |
-| `default` | Omit. Follow Pi's `compaction.enabled` and `reserveTokens`, including model overrides. |
+| `default` | Omit. Follow Pi's `compaction.enabled` and `reserveTokens`. Protect a recent suffix using `keepRecentTokens`. Model overrides apply to both token settings. |
 | `context-threshold` | Percentage of the model's context window, such as `80` for 80%. |
 | `context-tokens` | Context size in tokens, such as `80000`. |
 | `reserve-tokens` | Tokens to leave free, such as `16000`. |
@@ -54,7 +54,7 @@ The trigger sets the context size above which reconstruction is requested:
 
 With `toolMode: true`, Pi offers the `reconstruct` tool with its instructions in the system prompt. At the threshold, the model receives a compaction hint and can apply an Edit-Script before continuing its task. It can also request an index to reconstruct on its own. With `toolMode: false` (the default), the automatic trigger uses a separate planning request.
 
-In either mode, `/reconstruct` plans and applies edits while Pi is idle without starting an assistant turn. Planning requests use Pi's current thinking level, including for automatic reconstruction and retries. In tool mode the manual planning request reuses the conversation's system and tools and shows the hint in an expandable chat card.
+In either mode, `/reconstruct` plans and applies edits while Pi is idle without starting an assistant turn. Independent planning uses Pi's thinking level and budgets, transport, timeouts, and retry settings. It uses a separate request session with prompt caching disabled. In tool mode the manual plan still receives the conversation's system and tools; the chat card shows the appended hint.
 
 ## How edits work
 

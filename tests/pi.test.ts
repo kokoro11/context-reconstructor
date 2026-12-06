@@ -187,6 +187,60 @@ test("manual progress shows the complete model request and the result directly s
   }
 });
 
+test("independent planning honors Pi retries and provider options with its cache disabled", async () => {
+  const { session, manager, faux, errors, chat } = await fixture(false, undefined, {
+    transport: "sse",
+    thinkingBudgets: { high: 1000 },
+    httpIdleTimeoutMs: 7000,
+    websocketConnectTimeoutMs: 2000,
+    retry: { enabled: true, maxRetries: 1, baseDelayMs: 1,
+      provider: { maxRetries: 2, maxRetryDelayMs: 500, timeoutMs: 1234 } },
+  });
+  try {
+    let normalSession: string | undefined;
+    const plannerSessions: string[] = [];
+    session.setThinkingLevel("high");
+    const draft: Parameters<typeof faux.setResponses>[0][number] = (context, options) => {
+      assert.equal(answerText(context), "");
+      assert.ok(options?.sessionId);
+      assert.notEqual(options.sessionId, normalSession);
+      assert.equal(options.cacheRetention, "none");
+      assert.equal(options.reasoning, "high");
+      assert.deepEqual(options.thinkingBudgets, { high: 1000 });
+      assert.equal(options.transport, "sse");
+      assert.equal(options.timeoutMs, 1234);
+      assert.equal(options.websocketConnectTimeoutMs, 2000);
+      assert.equal(options.maxRetries, 2);
+      assert.equal(options.maxRetryDelayMs, 500);
+      plannerSessions.push(options.sessionId);
+      return plannerSessions.length === 1
+        ? fauxAssistantMessage("", { stopReason: "error", errorMessage: "Service unavailable" })
+        : plan('start #2\ntruncate #2 "Checks passed."');
+    };
+    faux.setResponses([
+      (_context, options) => {
+        normalSession = options?.sessionId;
+        return fauxAssistantMessage("The checks passed.");
+      },
+      draft, draft,
+    ]);
+    await session.prompt("Verify the changelog.");
+    await session.prompt("/reconstruct");
+    assert.match(chat.at(-1) ?? "", /Context reconstructed/);
+    assert.equal(normalSession, manager.getSessionId());
+    assert.equal(plannerSessions.length, 2);
+    assert.equal(plannerSessions[0], plannerSessions[1]);
+    assert.equal(chat.filter((line) => line.includes("Asking the model for an edit plan")).length, 1);
+    const usage = manager.getBranch().find((entry) => entry.type === "usage" && entry.kind === RECORD_TYPE);
+    assert.ok(usage?.type === "usage");
+    assert.equal(usage.usage.cacheRead, 0);
+    assert.equal(usage.usage.cacheWrite, 0);
+    assert.deepEqual(errors, []);
+  } finally {
+    session.dispose();
+  }
+});
+
 test("reconstruct-ctx posts an info notice without sending it or adding session entries", async () => {
   const { session, manager, faux, errors } = await fixture(false, undefined, {
     "context-reconstructor": { protectedMessages: ["USER"] },

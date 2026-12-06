@@ -17,7 +17,7 @@ export async function fixture(automatic: boolean, previous?: SessionManager, con
   const agentDir = join(cwd, "agent");
   const faux = fauxProvider({ models: [{ id: "editor", reasoning: true, contextWindow: 8192, maxTokens: 2048 }] });
   const defaults = {
-    compaction: { enabled: automatic, reserveTokens: 6692, keepRecentTokens: 200 },
+    compaction: { enabled: automatic, reserveTokens: 6692, keepRecentTokens: 0 },
     defaultThinkingLevel: "off" as const,
     retry: { enabled: false },
   };

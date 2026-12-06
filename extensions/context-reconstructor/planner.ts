@@ -1,10 +1,11 @@
 /** Ask the current Pi model for an Edit-Script in an isolated request. */
 
-import { getCurrentSystemMessage, normalizeContext, uuidv7, type AssistantMessage, type Message, type TranscriptContext } from "@earendil-works/pi-ai";
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { getCurrentSystemMessage, normalizeContext, retryAssistantCall, type AssistantMessage, type Message, type TranscriptContext } from "@earendil-works/pi-ai";
+import type { ExtensionContext, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { COMPACTION_HINT, CORRECTION_GUIDE, editGuide, MAX_PREVIEW_BYTES } from "./guidance.ts";
 import { rowHead, rowTokens, type Row } from "./history.ts";
 import { utf8Prefix } from "./prefix.ts";
+import { planningOptions } from "./request-context.ts";
 import { extractTextScript, REJECT_MARKER, type PlanRejection } from "./script.ts";
 import { freeformInput, RECONSTRUCT_TOOL } from "./tool-input.ts";
 
@@ -16,10 +17,14 @@ const TOOL = {
 
 export const MAX_PLAN_ATTEMPTS = 3;
 
-type PlanResponse = { response: AssistantMessage; script: string } | (PlanRejection & { response?: AssistantMessage });
+type PlanResponse = { response: AssistantMessage; script: string } |
+  (PlanRejection & { response?: AssistantMessage; failed?: true });
 type PlannerModel = NonNullable<ExtensionContext["model"]>;
-type OnRequest = (request: TranscriptContext, input: string) => void;
-type RequestOptions = { base?: readonly Message[]; onRequest?: OnRequest };
+type RequestOptions = {
+  base?: readonly Message[];
+  settings: SettingsManager;
+  onRequest?: (request: TranscriptContext, input: string) => void;
+};
 type PromptOptions = Pick<RequestOptions, "base"> & { retryReason?: string; summaryGuide?: string };
 
 function outputBudget(model: PlannerModel): number {
@@ -116,7 +121,7 @@ export function requestScript(
   rows: readonly Row[],
   signal: AbortSignal,
   instructions: string,
-  options: PromptOptions & RequestOptions = {},
+  options: PromptOptions & RequestOptions,
 ): Promise<PlanResponse> {
   const prompt = buildPlanPrompt(model, rows, instructions, options);
   if (!prompt) throw new Error("The history index exceeds the model's context window.");
@@ -125,7 +130,7 @@ export function requestScript(
 
 export function requestCorrection(
   ctx: ExtensionContext, model: PlannerModel, signal: AbortSignal, reason: string, script: string,
-  options: RequestOptions = {},
+  options: RequestOptions,
 ): Promise<PlanResponse> | undefined {
   const maxTokens = outputBudget(model);
   const correction = `Validation error: ${reason}\n\nPrevious edit plan:\n${script}`;
@@ -139,28 +144,28 @@ export function requestCorrection(
 
 async function submitScript(
   ctx: ExtensionContext, model: PlannerModel, signal: AbortSignal, systemPrompt: string, input: string, maxTokens: number,
-  { base, onRequest }: RequestOptions,
+  { base, settings, onRequest }: RequestOptions,
 ): Promise<PlanResponse> {
   signal.throwIfAborted();
   const prompt = { role: "user" as const, content: input, timestamp: Date.now() };
   const request = normalizeContext(base ? { messages: [...base, prompt] }
     : { systemPrompt, messages: [prompt], tools: [TOOL] });
   onRequest?.(request, input);
-  const thinkingLevel = ctx.thinkingLevel;
-  const reasoning = thinkingLevel === "off" ? undefined : thinkingLevel;
+  const options = { ...planningOptions(ctx, settings, signal), maxTokens };
   let response: AssistantMessage;
   try {
-    response = await ctx.modelRegistry.streamSimple(
-      model, request, { signal, maxTokens, reasoning, cacheRetention: "none", sessionId: uuidv7() },
-    ).result();
+    response = await retryAssistantCall(
+      () => ctx.modelRegistry.streamSimple(model, request, options).result(),
+      settings.getRetrySettings(), signal,
+    );
   } catch (error) {
     signal.throwIfAborted();
-    return { reason: error instanceof Error ? error.message : String(error), retry: "rewrite" };
+    return { reason: error instanceof Error ? error.message : String(error), failed: true };
   }
   signal.throwIfAborted();
 
   if (response.stopReason === "error") {
-    return { response, reason: response.errorMessage ?? "The model could not plan reconstruction.", retry: "rewrite" };
+    return { response, reason: response.errorMessage ?? "The model could not plan reconstruction.", failed: true };
   }
   const plan = readReply(response);
   if ("script" in plan && plan.script.includes(REJECT_MARKER)) return plan;

@@ -4,18 +4,19 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { TranscriptContext } from "@earendil-works/pi-ai";
 import {
   calculateContextTokens,
-  convertToLlm,
   estimateTokens,
+  SettingsManager,
   type AgentBeforeSettleEvent,
   type ExtensionAPI,
   type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { COMPACTION_HINT, editGuide } from "./guidance.ts";
-import { indexHistory, isToolReminder, protectHistory, readRecord, RECORD_TYPE, renderHistory, type RecordData, type Row } from "./history.ts";
+import { indexHistory, isToolReminder, protectHistory, protectRecent, readRecord, RECORD_TYPE, renderHistory, type RecordData, type Row } from "./history.ts";
 import { contextTokens } from "./metrics.ts";
 import { resolvePlan } from "./plan.ts";
 import { MAX_PLAN_ATTEMPTS, requestCorrection, requestScript } from "./planner.ts";
 import { registerHintPreview } from "./preview.ts";
+import { planningHistory } from "./request-context.ts";
 import type { PlanRejection } from "./script.ts";
 import { DEFAULT_SETTINGS, readSettings, threshold } from "./settings.ts";
 import { RECONSTRUCT_TOOL } from "./tool-input.ts";
@@ -68,12 +69,20 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     toolMode?.setRequest();
   }
 
+  function protectAutomaticSuffix(rows: Row[], model: ExtensionContext["model"]): void {
+    if (model && settings.trigger.type === "default") {
+      const recent = SettingsManager.inMemory(pi.getSettings()).getCompactionKeepRecentTokens(model);
+      protectRecent(rows, recent);
+    }
+  }
+
   async function tryAutomatic(rows: Row[], ctx: ExtensionContext, estimate: number): Promise<boolean> {
     const latest = rows.findLast((row) => row.role !== "SYSTEM")?.key;
     if (active || !latest || (lastAttempt?.message === latest && lastAttempt.model === ctx.model)) return false;
     lastAttempt = { message: latest, model: ctx.model };
     const currentUser = rows.findLast((row) => row.role === "USER");
     if (currentUser) currentUser.protected = true;
+    protectAutomaticSuffix(rows, ctx.model);
     const result = await reconstruct(rows, ctx, "", estimate);
     if (result.status === "failed" && !shuttingDown) transcript.finish(result);
     return result.status === "applied";
@@ -123,16 +132,16 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     active = controller;
     const signal = ctx.signal ? AbortSignal.any([ctx.signal, controller.signal]) : controller.signal;
     try {
-      // In tool mode reuse the normal conversation's system and tool declarations
-      // without starting an agent run or letting the planner execute any tools.
-      const base = toolMode && convertToLlm(renderHistory(rows));
+      const requestSettings = SettingsManager.inMemory(pi.getSettings());
+      const base = toolMode ? planningHistory(rows, requestSettings.getBlockImages()) : undefined;
       let retry: { reason: string; draft?: string } | undefined;
       for (let attempt = 1; ; attempt++) {
         const progress = (label: string) => ({
           base,
+          settings: requestSettings,
           onRequest(request: TranscriptContext, input: string) {
             const headline = `${label} (attempt ${attempt}/${MAX_PLAN_ATTEMPTS})…`;
-            if (base) transcript.index(input, headline);
+            if (toolMode) transcript.index(input, headline);
             else notice(headline, "info", requestDetail(request));
           },
         });
@@ -168,6 +177,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
           ? response && replyDetail(response)
           : { kind: "script", text: script };
         const { reason } = rejection;
+        if ("failed" in plan && plan.failed) return { status: "failed", reason, detail };
         if (!rejection.retry) return { status: "unchanged", reason, detail };
         if (attempt === MAX_PLAN_ATTEMPTS) return { status: "failed", reason, detail };
         transcript.retry(attempt, MAX_PLAN_ATTEMPTS, reason, detail);
@@ -264,6 +274,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
         (lastAttempt?.message !== toolUser || lastAttempt.model !== ctx.model);
       if (overThreshold && pi.getActiveTools().includes(RECONSTRUCT_TOOL)) {
         lastAttempt = { message: toolUser, model: ctx.model };
+        protectAutomaticSuffix(rows, ctx.model);
         const hint = toolMode.openIndex();
         if (hint !== undefined) {
           const content = COMPACTION_HINT + hint;

@@ -12,6 +12,44 @@ import { answerText, fixture, LONG_ANSWER, userText } from "./fixture.ts";
 
 const COMPACTION_START = "This is not a user message! You should reconstruct now.\nCompaction Hint:\n#0 SYSTEM [protected]";
 
+test("the default trigger uses the model's reserve and recent-token settings", async () => {
+  const { session, faux, manager, errors } = await fixture(true, undefined, {
+    compaction: {
+      reserveTokens: 0,
+      keepRecentTokens: 8192,
+      modelOverrides: { "faux/editor": { reserveTokens: 6692, keepRecentTokens: 2 } },
+    },
+  });
+  try {
+    const older = "Old evidence. ".repeat(330);
+    const newest = "Recent evidence. ".repeat(200);
+    faux.setResponses([
+      fauxAssistantMessage(older),
+      (context) => {
+        assert.doesNotMatch(userText(context), /Compaction Hint:/);
+        return fauxAssistantMessage(newest);
+      },
+      (context) => {
+        assert.match(userText(context), /^#2 ASSISTANT \[\d+ tok\] "Old evidence/m);
+        assert.match(userText(context), /^#4 ASSISTANT \[protected\] "Recent evidence/m);
+        return fauxAssistantMessage("start #2\ndrop #2");
+      },
+      (context) => {
+        assert.equal(answerText(context), newest);
+        return fauxAssistantMessage("Continuing.");
+      },
+    ]);
+    await session.prompt("First check.");
+    await session.prompt("Second check.");
+    assert.ok(manager.getBranch().some((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE));
+    await session.prompt("Continue.");
+    assert.equal(faux.getPendingResponseCount(), 0);
+    assert.deepEqual(errors, []);
+  } finally {
+    session.dispose();
+  }
+});
+
 for (const trigger of [
   { type: "context-threshold", value: 20 },
   { type: "context-tokens", value: 1500 },
@@ -221,6 +259,8 @@ test("manual tool-mode reconstruction shows the hint without starting an assista
       (context, options) => {
         requests.push(context);
         planningLevel = options?.reasoning;
+        assert.equal(options?.cacheRetention, "none");
+        assert.notEqual(options?.sessionId, manager.getSessionId());
         return fauxAssistantMessage(fauxToolCall("reconstruct", {
           input: 'start #2\ntruncate #2 "Keep the decisions."',
         }, { id: "apply-manual" }));

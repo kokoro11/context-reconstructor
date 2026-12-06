@@ -189,6 +189,15 @@ export function protectHistory(rows: readonly Row[], selectors: ReadonlySet<stri
   }
 }
 
+export function protectRecent(rows: readonly Row[], tokens: number): void {
+  for (let i = rows.length - 1; i >= 0 && tokens > 0; i--) {
+    const row = rows[i];
+    if (row.role === "SYSTEM") continue;
+    row.protected = true;
+    tokens -= rowTokens(row);
+  }
+}
+
 function contentHead(content: string | readonly (TextContent | { type: "image" })[], limit: number): string {
   if (typeof content === "string") return content.slice(0, limit);
   let text = "";
