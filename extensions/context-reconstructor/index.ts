@@ -18,7 +18,7 @@ import { startReconstruction } from "./progress.ts";
 import type { PlanRejection } from "./script.ts";
 import { DEFAULT_SETTINGS, readSettings, threshold } from "./settings.ts";
 import { NOTICE_TYPE, registerTranscript, replyDetail, requestDetail, type CardDetail, type ReconstructionOutcome } from "./transcript.ts";
-import { projectBranchSummaryInput } from "./tree.ts";
+import { registerTreeCheckpoints } from "./tree.ts";
 
 type Reconstruction = { status: "applied" } | ReconstructionOutcome;
 
@@ -48,6 +48,7 @@ function recentUsage(messages: AgentMessage[], model: ExtensionContext["model"],
 
 export default function contextReconstructor(pi: ExtensionAPI): void {
   const transcript = registerTranscript(pi);
+  registerTreeCheckpoints(pi);
   const { notice } = transcript;
   let editTime: number | undefined;
   let active: ReturnType<typeof startReconstruction> | undefined;
@@ -207,21 +208,14 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
       return { action: "handled" };
     });
   });
-  const guardManualReconstruction = (ctx: ExtensionContext) => {
+  const guardManualReconstruction = (_event: unknown, ctx: ExtensionContext) => {
     if (!active?.inputReady) return;
     if (ctx.hasUI) ctx.ui.notify("Wait for reconstruction to finish before changing sessions or branches.", "info");
     return { cancel: true };
   };
-  pi.on("session_before_switch", (_event, ctx) => guardManualReconstruction(ctx));
-  pi.on("session_before_fork", (_event, ctx) => guardManualReconstruction(ctx));
-  pi.on("session_before_tree", ({ preparation }, ctx) => {
-    const blocked = guardManualReconstruction(ctx);
-    if (blocked) return blocked;
-    const { userWantsSummary, entriesToSummarize } = preparation;
-    if (userWantsSummary && entriesToSummarize.length && editTime !== undefined) {
-      projectBranchSummaryInput(entriesToSummarize, ctx.sessionManager.buildSessionProjection());
-    }
-  });
+  pi.on("session_before_switch", guardManualReconstruction);
+  pi.on("session_before_fork", guardManualReconstruction);
+  pi.on("session_before_tree", guardManualReconstruction);
   pi.on("session_tree", (_event, ctx) => restore(ctx));
   pi.on("session_shutdown", () => {
     shuttingDown = true;

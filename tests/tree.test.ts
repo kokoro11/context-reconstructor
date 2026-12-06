@@ -1,19 +1,105 @@
-/** Exercise Pi's tree navigation with reconstructed history and persisted summaries. */
+/** Exercise reconstruction checkpoints through Pi's native tree and navigation. */
 
 import assert from "node:assert/strict";
-import { join } from "node:path";
 import { test } from "node:test";
+import { stripVTControlCharacters } from "node:util";
 import type { TranscriptContext } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { initTheme, InteractiveMode, type TreeSelectorComponent } from "@earendil-works/pi-coding-agent";
 import { RECORD_TYPE } from "../extensions/context-reconstructor/history.ts";
 import { answerText, fixture, userText } from "./fixture.ts";
 
 const treeSettings = { branchSummary: { reserveTokens: 2048 } };
 
-test("tree summarizes only the reconstructed departing branch and saves a native summary", async () => {
+function treeView({ session, manager }: Awaited<ReturnType<typeof fixture>>) {
+  initTheme("dark");
+  let selector!: TreeSelectorComponent;
+  const view = {
+    session,
+    sessionManager: manager,
+    settingsManager: { getTreeFilterMode: () => "default", getBranchSummarySkipPrompt: () => false },
+    ui: { terminal: { rows: 30 }, requestRender() {} },
+    defaultEditor: {},
+    chatContainer: { clear() {} },
+    renderInitialMessages() {},
+    showStatus() {},
+    showError(message: string) { throw new Error(message); },
+    flushCompactionQueue() {},
+    showSelector(create: (done: () => void) => { component: TreeSelectorComponent }) {
+      selector = create(() => {}).component;
+    },
+    async showExtensionSelector(question: string, options: string[]) {
+      assert.equal(question, "Summarize branch?");
+      assert.deepEqual(options, ["No summary", "Summarize", "Summarize with custom prompt"]);
+      return options[0];
+    },
+  };
+  return (entryId?: string) => {
+    Reflect.get(InteractiveMode.prototype, "showTreeSelector").call(view, entryId);
+    return selector;
+  };
+}
+
+test("the default tree shows the reconstruction checkpoint and selection restores the history at that point", async () => {
+  const state = await fixture(false);
+  const { session, manager, faux, errors } = state;
+  try {
+    const openTree = treeView(state);
+    const outgoing: TranscriptContext[] = [];
+    const reply = (context: TranscriptContext) => {
+      outgoing.push(context);
+      return fauxAssistantMessage("Continued.");
+    };
+    const original = "Original evidence. ".repeat(60).trimEnd();
+    faux.setResponses([
+      fauxAssistantMessage(original),
+      fauxAssistantMessage("#2 start\n#2 truncate :Edited evidence.\nsummary>\nCarry this fact."),
+      reply, reply,
+    ]);
+    await session.prompt("First question.");
+    const before = manager.getLeafId()!;
+    await session.prompt("/reconstruct");
+    const entry = manager.getLeafEntry();
+    assert.ok(entry?.type === "custom" && entry.customType === RECORD_TYPE);
+    const checkpoint = entry.id;
+    const entries = manager.getEntries().slice();
+    const getTree = manager.getTree;
+    const initial = openTree();
+    const screen = stripVTControlCharacters(initial.render(120).join("\n"));
+    assert.match(screen, /Original evidence\.[\s\S]*\[reconstruct\]: \d+ → \d+ tokens/);
+    assert.doesNotMatch(screen, /context-reconstructor:notice|Carry this fact/);
+    assert.equal(initial.getTreeList().getSelectedNode()?.entry.id, checkpoint);
+    assert.equal(manager.getTree, getTree);
+    assert.deepEqual(manager.getEntries(), entries);
+
+    const select = async (entryId: string) => {
+      const list = openTree(entryId).getTreeList();
+      const selected = list.getSelectedNode();
+      assert.equal(selected?.entry.id, entryId);
+      await list.onSelect!(selected.entry.id);
+      assert.equal(manager.getLeafId(), entryId);
+    };
+    await select(before);
+    await session.prompt("Continue without edits.");
+    await select(checkpoint);
+    await session.prompt("Continue after reconstruction.");
+    assert.equal(answerText(outgoing[0]), original);
+    assert.doesNotMatch(userText(outgoing[0]), /Carry this fact/);
+    assert.equal(answerText(outgoing[1]), "Edited evidence.");
+    assert.match(userText(outgoing[1]), /<context_summary_message role="summary">\nCarry this fact\./);
+    assert.doesNotMatch(userText(outgoing[1]), /Continue without edits/);
+    assert.equal(faux.getPendingResponseCount(), 0);
+
+    await session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+    assert.doesNotMatch(openTree().render(120).join("\n"), /\[reconstruct\]:/);
+    assert.deepEqual(errors, []);
+  } finally {
+    session.dispose();
+  }
+});
+
+test("the native branch summarizer still receives the original departing messages", async () => {
   const { session, manager, faux, errors } = await fixture(false, undefined, treeSettings);
-  let source: string;
   try {
     let summaryInput = "";
     faux.setResponses([
@@ -33,10 +119,10 @@ test("tree summarizes only the reconstructed departing branch and saves a native
     await session.navigateTree(common);
     await session.prompt("Source question.");
     await session.prompt("/reconstruct");
-    source = manager.getLeafId()!;
+    const source = manager.getLeafId()!;
 
     const { summaryEntry, cancelled } = await session.navigateTree(target, {
-      summarize: true, customInstructions: "Focus on the source checkpoint.", label: "handoff",
+      summarize: true, customInstructions: "Focus on the source question.", label: "handoff",
     });
     assert.equal(cancelled, false);
     assert.ok(summaryEntry);
@@ -45,74 +131,10 @@ test("tree summarizes only the reconstructed departing branch and saves a native
     assert.equal(manager.getLabel(summaryEntry.id), "handoff");
     assert.ok(summaryEntry.usage);
     assert.match(summaryInput, /\[User\]: Source question\./);
-    assert.match(summaryInput, /\[Assistant\]: Edited source answer\./);
-    assert.match(summaryInput, /<context_summary_message role="summary">\nSource checkpoint\./);
-    assert.match(summaryInput, /Additional focus: Focus on the source checkpoint\./);
-    assert.doesNotMatch(summaryInput, /Unedited source answer|shared answer|target answer/i);
-    assert.deepEqual(errors, []);
-  } finally {
-    session.dispose();
-  }
-
-  const reopened = SessionManager.open(manager.getSessionFile()!, join(manager.getCwd(), "sessions"));
-  const restored = await fixture(false, reopened);
-  try {
-    const outgoing: TranscriptContext[] = [];
-    const reply = (context: TranscriptContext) => {
-      outgoing.push(context);
-      return fauxAssistantMessage("Continued.");
-    };
-    restored.faux.setResponses([
-      reply,
-      (context) => {
-        assert.match(userText(context), /^#5 SUMMARY .*Saved branch handoff\./m);
-        return fauxAssistantMessage("#5 start\n#5 drop");
-      },
-      reply, reply,
-    ]);
-    await restored.session.prompt("Continue on the target.");
-    await restored.session.prompt("/reconstruct");
-    await restored.session.prompt("Continue without the handoff.");
-    await restored.session.navigateTree(source);
-    await restored.session.prompt("Continue on the source.");
-    assert.equal(answerText(outgoing[0]), "Shared answer.\nTarget answer.");
-    assert.match(userText(outgoing[0]), /<summary>\n[\s\S]*Saved branch handoff\.<\/summary>/);
-    assert.doesNotMatch(userText(outgoing[0]), /Source checkpoint|Source question/);
-    assert.doesNotMatch(userText(outgoing[1]), /Saved branch handoff/);
-    assert.equal(answerText(outgoing[2]), "Edited shared answer.\nEdited source answer.");
-    assert.match(userText(outgoing[2]), /Source checkpoint\./);
-    assert.doesNotMatch(userText(outgoing[2]), /Saved branch handoff|Target question/);
-    assert.equal(restored.faux.getPendingResponseCount(), 0);
-    assert.deepEqual(restored.errors, []);
-  } finally {
-    restored.session.dispose();
-  }
-});
-
-test("tree skips the summary if the departing context was all dropped", async () => {
-  const { session, manager, faux, errors } = await fixture(false, undefined, treeSettings);
-  try {
-    faux.setResponses([
-      fauxAssistantMessage("Checkpoint."),
-      fauxAssistantMessage("Discarded answer."),
-      fauxAssistantMessage("#3 start\n#3~4 drop"),
-      fauxAssistantMessage("Unexpected summary request."),
-    ]);
-    await session.prompt("Earlier question.");
-    const target = manager.getLeafId()!;
-    await session.prompt("Discarded question.");
-    await session.prompt("/reconstruct");
-    const source = manager.getLeafId()!;
-    const result = await session.navigateTree(target, { summarize: true, label: "checkpoint" });
-
-    assert.equal(result.cancelled, false);
-    assert.equal(result.summaryEntry, undefined);
-    const leaf = manager.getLeafEntry();
-    assert.equal(leaf?.parentId, target);
-    assert.equal(leaf?.type, "label");
-    assert.equal(manager.getLabel(target), "checkpoint");
-    assert.equal(faux.getPendingResponseCount(), 1);
-    assert.ok(manager.getBranch(source).some((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE));
+    assert.match(summaryInput, /\[Assistant\]: Unedited source answer\./);
+    assert.match(summaryInput, /Additional focus: Focus on the source question\./);
+    assert.doesNotMatch(summaryInput, /Source checkpoint|shared answer|target answer/i);
+    assert.match(summaryEntry.summary, /Saved branch handoff\./);
     assert.deepEqual(errors, []);
   } finally {
     session.dispose();
