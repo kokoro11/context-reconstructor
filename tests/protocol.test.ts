@@ -30,26 +30,30 @@ function resolveEdits(script: string, rows: readonly Row[]) {
   return result.record;
 }
 
-test("the compaction hint omits #0 and quotes previews using the fewest escapes", () => {
+test("the compaction hint uses the shortest single-line literal for each preview", () => {
   const session = SessionManager.inMemory(process.cwd());
   session.appendMessage({ role: "system", content: "first instructions", timestamp: 1 });
   for (const content of [
     "Plain text",
+    'Open "配置.json" at C:\\work',
     'Open "config.json" at C:\\work\r\nThen retry.',
-    'He said "don\'t".',
-    '"a" \'b\' `c`',
+    'He said "don\'t".\nThen retry.',
+    '"a" \'b\' `c`\t',
     "Trailing spaces  ",
+    "\x1b[0m",
   ]) session.appendMessage({ role: "user", content, timestamp: 2 });
   session.appendMessage({ role: "system", content: "updated instructions", timestamp: 3 });
   const hint = compressionHint(indexHistory(session.buildSessionProjection()), 1024);
   assert.ok(hint);
   assert.deepEqual(hint.replace(/\[\d+ tok\]/g, "[tokens]").split("\n"), [
-    '#1 USER [tokens] "Plain text"',
-    String.raw`#2 USER [tokens] 'Open "config.json" at C:\\work\r\nThen retry.'`,
-    "#3 USER [tokens] `He said \"don't\".`",
-    '#4 USER [tokens] "\\"a\\" \'b\' `c`"',
-    '#5 USER [tokens] "Trailing spaces  "',
-    "#6 SYSTEM [protected]",
+    "#1 USER [tokens] :Plain text",
+    '#2 USER [tokens] :Open "配置.json" at C:\\work',
+    String.raw`#3 USER [tokens] 'Open "config.json" at C:\\work\r\nThen retry.'`,
+    "#4 USER [tokens] `He said \"don't\".\\nThen retry.`",
+    '#5 USER [tokens] "\\"a\\" \'b\' `c`\\t"',
+    "#6 USER [tokens] :Trailing spaces  ",
+    '#7 USER [tokens] "\\u001b[0m"',
+    "#8 SYSTEM [protected]",
   ]);
 });
 

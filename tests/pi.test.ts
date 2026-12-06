@@ -56,10 +56,10 @@ test("automatic reconstruction replaces a rejected draft before sending the edit
     assert.equal(faux.getPendingResponseCount(), 0);
     const hint = userText(requests[1]);
     assert.doesNotMatch(hint, /^#0 SYSTEM/m);
-    assert.match(hint, /^#1 USER \[protected\] "original request"$/m);
-    const preview = /^#2 ASSISTANT \[\d+ tok\] (".*")$/m.exec(hint)?.[1];
+    assert.match(hint, /^#1 USER \[protected\] :original request$/m);
+    const preview = /^#2 ASSISTANT \[\d+ tok\] :(.*)$/m.exec(hint)?.[1];
     assert.ok(preview);
-    assert.equal(JSON.parse(preview), "large evidence " + "🦉".repeat(28) + "...");
+    assert.equal(preview, "large evidence " + "🦉".repeat(28) + "...");
     assert.deepEqual(requests[1].messages[0].role, "system");
     const rewrite = userText(requests[2]);
     assert.match(rewrite, /write a new edit-script from scratch/i);
@@ -142,7 +142,7 @@ test("manual edits survive restart, reindex summaries, and stay on the branch th
     await session.navigateTree(forkPoint);
     await session.prompt("continue there");
 
-    assert.match(userText(requests[0]), /#3 SUMMARY \[\d+ tok\] "first summary"/);
+    assert.match(userText(requests[0]), /#3 SUMMARY \[\d+ tok\] :first summary/);
     assert.doesNotMatch(userText(requests[1]), /first summary/);
     assert.equal(answerText(requests[1]), "manual evidence");
     assert.equal(answerText(requests[2]), LONG_ANSWER);
@@ -256,7 +256,7 @@ test("reconstruct-ctx shows only indexed rows without sending them or adding ses
       preview = message;
     };
     faux.setResponses([
-      fauxAssistantMessage("Evidence for the planner."),
+      fauxAssistantMessage("Evidence for the planner.\nSecond line."),
       (context) => {
         assert.equal(userText(context), `User focus: "focus on evidence"\n\nCompaction Hint:\n${preview}`);
         return plan("#2 start\n#2 keep");
@@ -265,7 +265,7 @@ test("reconstruct-ctx shows only indexed rows without sending them or adding ses
     await session.prompt("initial request");
     const entriesBefore = manager.getEntries().slice();
     await session.prompt("/reconstruct-ctx focus on evidence");
-    assert.match(preview, /^#1 USER \[protected\] "initial request"\n#2 ASSISTANT \[\d+ tok\] "Evidence for the planner\."$/);
+    assert.match(preview, /^#1 USER \[protected\] :initial request\n#2 ASSISTANT \[\d+ tok\] "Evidence for the planner\.\\nSecond line\."$/);
     assert.deepEqual(manager.getEntries(), entriesBefore);
     assert.equal(faux.getPendingResponseCount(), 1);
     await session.prompt("/reconstruct focus on evidence");
@@ -427,7 +427,7 @@ test("opaque THINK rows show only provider text, when available, in the planning
     await session.prompt("/reconstruct");
     assert.match(hint, /^#2 THINK \[0 tok\]$/m);
     assert.match(hint, /^#3 THINK \[0 tok\]$/m);
-    assert.match(hint, /^#4 THINK \[\d+ tok\] "Supplied reasoning summary\."$/m);
+    assert.match(hint, /^#4 THINK \[\d+ tok\] :Supplied reasoning summary\.$/m);
     assert.doesNotMatch(hint, /Reasoning redacted|opaque-provider-payload|signature-without-text/);
     assert.deepEqual(errors, []);
   } finally {

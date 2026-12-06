@@ -57,7 +57,7 @@ Manual and automatic reconstruction use a separate planning request with prompt 
 
 ## How edits work
 
-For each reconstruction, the model sees roles, estimated token counts, and quoted previews of up to 128 UTF-8 bytes per entry. The protected `#0 SYSTEM` row is omitted; other entries keep their indices. Index numbers are temporary and may change after reconstruction. The model submits instructions like these:
+For each reconstruction, the model sees roles, estimated token counts, and previews of up to 128 UTF-8 bytes per entry. Each preview uses the fewest bytes needed to express its text on one line. The protected `#0 SYSTEM` row is omitted; other entries keep their indices. Index numbers are temporary and may change after reconstruction. The model submits instructions like these:
 
 ```text
 #3 start

@@ -28,8 +28,14 @@ function inputBudget(model: PlannerModel, maxTokens: number, guide: string): num
   return (model.contextWindow - maxTokens) * 2 - guide.length - 512;
 }
 
-function quotePreview(text: string): string {
-  const json = JSON.stringify(text);
+function shortestPreview(text: string): string {
+  // A colon costs one byte with no escapes. Use quotes when raw text would
+  // break the row, lose a character in UTF-8, or change in the terminal.
+  if (!/[\x00-\x1f\x7f-\x9f\u2028\u2029\ud800-\udfff]/u.test(text)) return `:${text}`;
+
+  const json = JSON.stringify(text).replace(/[\x7f-\x9f\u2028\u2029]/g,
+    (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
   if (!text.includes('"')) return json;
 
   let double = 0;
@@ -45,7 +51,7 @@ function quotePreview(text: string): string {
   if (double <= single && double <= backtick) return json;
 
   const delimiter = single <= backtick ? "'" : "`";
-  // JSON already escaped backslashes and controls. Only the quote escapes change.
+  // The three quoted forms cost the same apart from escapes for their delimiter.
   const body = json.slice(1, -1).replace(/\\.|['`]/g, (token) =>
     token === '\\"' ? '"' : token === delimiter ? `\\${token}` : token,
   );
@@ -65,22 +71,22 @@ export function compressionHint(rows: readonly Row[], characterBudget: number): 
     if (row.role !== "SYSTEM") previews++;
   }
   if (headerLength > characterBudget) return undefined;
-  const room = Math.floor((characterBudget - headerLength) / Math.max(1, previews)) - 3; // Space and quotes.
-  if (room < 0) return heads.join("\n");
-  const limit = Math.min(MAX_PREVIEW_BYTES, Math.max(0, room - 3));
+  const room = Math.floor((characterBudget - headerLength) / Math.max(1, previews)) - 1; // Space before the literal.
+  if (room < 1) return heads.join("\n");
+  const limit = Math.min(MAX_PREVIEW_BYTES, Math.max(0, room - 4)); // Colon and ellipsis.
   for (let i = 1; i < rows.length; i++) {
     const row = rows[i];
     if (row.role === "SYSTEM") continue;
     const source = rowHead(row, limit + 1);
     if (row.role === "THINK" && !source) continue;
     const head = utf8Prefix(source, limit);
-    const ellipsis = room >= 3 && head.length < source.length ? "..." : "";
-    let quoted = quotePreview(head + ellipsis);
-    if (quoted.length > room + 2) {
+    const ellipsis = room >= 4 && head.length < source.length ? "..." : "";
+    let preview = shortestPreview(head + ellipsis);
+    if (preview.length > room) {
       // A JSON escape can take up to six characters per source byte.
-      quoted = quotePreview(utf8Prefix(head, Math.floor((room - 3) / 6)) + "...");
+      preview = shortestPreview(utf8Prefix(head, Math.floor((room - 5) / 6)) + "...");
     }
-    heads[i - 1] += ` ${quoted}`;
+    heads[i - 1] += ` ${preview}`;
   }
   return heads.join("\n");
 }
