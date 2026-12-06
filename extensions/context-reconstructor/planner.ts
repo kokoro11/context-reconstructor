@@ -30,6 +30,30 @@ function inputBudget(model: PlannerModel, maxTokens: number, guide: string): num
   return (model.contextWindow - maxTokens) * 2 - guide.length - 512;
 }
 
+function quotePreview(text: string): string {
+  const json = JSON.stringify(text);
+  if (!text.includes('"')) return json;
+
+  let double = 0;
+  let single = 0;
+  let backtick = 0;
+  for (let i = 0; i < text.length; i++) {
+    switch (text[i]) {
+      case '"': double++; break;
+      case "'": single++; break;
+      case "`": backtick++; break;
+    }
+  }
+  if (double <= single && double <= backtick) return json;
+
+  const delimiter = single <= backtick ? "'" : "`";
+  // Change only quote escapes; JSON already escaped backslashes and controls.
+  const body = json.slice(1, -1).replace(/\\.|['`]/g, (token) =>
+    token === '\\"' ? '"' : token === delimiter ? `\\${token}` : token,
+  );
+  return delimiter + body + delimiter;
+}
+
 export function compressionHint(rows: readonly Row[], characterBudget: number): string | undefined {
   const heads: string[] = [];
   let headerLength = 0;
@@ -43,7 +67,7 @@ export function compressionHint(rows: readonly Row[], characterBudget: number): 
     if (showPreview) previews++;
   }
   if (headerLength > characterBudget) return undefined;
-  // The input budget covers JSON escapes and the ellipsis in addition to the UTF-8 prefix.
+  // The input budget covers escapes and the ellipsis in addition to the UTF-8 prefix.
   const room = Math.floor((characterBudget - headerLength) / Math.max(1, previews));
   const limit = Math.min(MAX_PREVIEW_BYTES, Math.max(0, room - 3));
   for (let i = 0; i < rows.length; i++) {
@@ -52,9 +76,9 @@ export function compressionHint(rows: readonly Row[], characterBudget: number): 
     const source = rowHead(row, limit + 1);
     if (row.role === "THINK" && !source && !row.protected) continue;
     const head = utf8Prefix(source, limit);
-    let quoted = JSON.stringify(head.length < source.length && room >= 3 ? head + "..." : head);
+    let quoted = quotePreview(head.length < source.length && room >= 3 ? head + "..." : head);
     if (quoted.length > room + 2) {
-      quoted = JSON.stringify(utf8Prefix(head, Math.floor((room - 3) / 6)) + "...");
+      quoted = quotePreview(utf8Prefix(head, Math.floor((room - 3) / 6)) + "...");
     }
     heads[i] += " " + quoted;
   }

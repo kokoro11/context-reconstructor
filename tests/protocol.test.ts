@@ -6,6 +6,7 @@ import { fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall } from "@ear
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { indexHistory, RECORD_TYPE, renderHistory, type Row } from "../extensions/context-reconstructor/history.ts";
 import { resolvePlan } from "../extensions/context-reconstructor/plan.ts";
+import { compressionHint } from "../extensions/context-reconstructor/planner.ts";
 
 function history() {
   const session = SessionManager.inMemory(process.cwd());
@@ -28,6 +29,26 @@ function resolveEdits(script: string, rows: readonly Row[]) {
   if ("reason" in result) assert.fail(result.reason);
   return result.record;
 }
+
+test("the compaction hint uses the quote requiring the fewest escapes for each preview", () => {
+  const session = SessionManager.inMemory(process.cwd());
+  for (const content of [
+    "Plain text",
+    'Open "config.json" at C:\\work\nThen retry.',
+    'He said "don\'t".',
+    '"a" \'b\' `c',
+    '"a" \'b\' `c`',
+  ]) session.appendMessage({ role: "user", content, timestamp: 1 });
+  const hint = compressionHint(indexHistory(session.buildSessionProjection()), 1024);
+  assert.ok(hint);
+  assert.deepEqual(hint.split("\n").slice(1).map((line) => line.slice(line.indexOf("] ") + 2)), [
+    '"Plain text"',
+    '\'Open "config.json" at C:\\\\work\\nThen retry.\'',
+    '`He said "don\'t".`',
+    '`"a" \'b\' \\`c`',
+    '"\\"a\\" \'b\' `c`"',
+  ]);
+});
 
 test("replays prefix, paired stubs, JSON replacements, and a multiline tail summary", () => {
   const session = history();

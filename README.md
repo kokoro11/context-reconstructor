@@ -58,7 +58,7 @@ In either mode, `/reconstruct` plans and applies edits while Pi is idle without 
 
 ## How edits work
 
-For each reconstruction, the model sees roles, estimated token counts, and previews of up to 128 UTF-8 bytes per entry. Protected entries still show previews, except `SYSTEM`. Index numbers are temporary and may change after reconstruction. The model submits instructions like these:
+For each reconstruction, the model sees roles, estimated token counts, and previews of up to 128 UTF-8 bytes per entry. Each preview uses the quote style that needs the fewest escapes. Protected entries still show previews, except `SYSTEM`. Index numbers are temporary and may change after reconstruction. The model submits instructions like these:
 
 ```text
 start #3
