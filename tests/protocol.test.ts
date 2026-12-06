@@ -56,7 +56,7 @@ test("replays prefix, paired stubs, JSON replacements, and a multiline tail summ
   assert.deepEqual(rendered[4].content, [{ type: "text", text: 'answer "ok"\nnext' }]);
   assert.equal(rendered[5], messages[5]);
   assert.equal(rendered[6].role, "assistant");
-  assert.deepEqual(rendered[6].content, [fauxText("[Context summary]\nfirst line\nsecond line")]);
+  assert.deepEqual(rendered[6].content, [fauxText("<context_summary_message>\nfirst line\nsecond line\n</context_summary_message>")]);
   assert.deepEqual(session.buildSessionProjection().messages, messages);
 });
 
@@ -122,7 +122,7 @@ test("quoted truncation replaces a single THINK block with an indexed summary", 
   assert.deepEqual(updated.map((row) => row.role), ["SYSTEM", "SUMMARY", "ASSISTANT"]);
   const [summary, answer] = renderHistory(updated);
   assert.equal(summary.role, "assistant");
-  assert.deepEqual(summary.content, [fauxText("[Context summary]\nChecked the cache key.")]);
+  assert.deepEqual(summary.content, [fauxText("<context_summary_message>\nChecked the cache key.\n</context_summary_message>")]);
   assert.equal(answer.role, "assistant");
   assert.deepEqual(answer.content, [fauxText("visible answer")]);
 });
@@ -140,7 +140,7 @@ test("range replacements occupy the first slot, and prior summaries can be chang
   assert.deepEqual(second.map((row) => row.role), ["SYSTEM", "USER", "SUMMARY", "ASSISTANT", "USER"]);
   const summary = renderHistory(second)[2];
   assert.equal(summary.role, "assistant");
-  assert.deepEqual(summary.content, [fauxText("[Context summary]\nrevised tool work")]);
+  assert.deepEqual(summary.content, [fauxText("<context_summary_message>\nrevised tool work\n</context_summary_message>")]);
   session.branch(original);
   assert.equal(indexHistory(session.buildSessionProjection())?.some((row) => row.role === "SUMMARY"), false);
 });
@@ -196,7 +196,7 @@ test("bulk removal of signed THINK preserves its tool exchange as ordinary histo
   const [user, summary] = renderHistory(rows, { changes: new Map(plan.edits) });
   assert.equal(user, rows[1].message);
   assert.equal(summary.role, "assistant");
-  assert.deepEqual(summary.content, [fauxText("[Context summary]\nVerified the result.")]);
+  assert.deepEqual(summary.content, [fauxText("<context_summary_message>\nVerified the result.\n</context_summary_message>")]);
 
   session.appendCustomEntry(RECORD_TYPE, resolveEdits("start #2\ndrop_all_think 0", rows));
   const updated = indexHistory(session.buildSessionProjection());

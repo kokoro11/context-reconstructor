@@ -73,7 +73,7 @@ On providers that support freeform tools, the model sends the script as raw text
 - `summary>` appends a multiline summary. Previous summaries appear in the next index and can be edited again.
 - `<<<fail_current_reconstruct>>>` anywhere in the script, including in a replacement or summary, rejects the entire draft and asks for a fresh plan with the history index.
 
-Reconstruction summaries are sent as `assistant` messages, with `user` messages used for Claude so a summary can appear at the end of a request.
+Reconstruction summaries are wrapped in `<context_summary_message>` and `</context_summary_message>` when sent to the model. They use the `assistant` role, with `user` used for Claude so a summary can appear at the end of a request.
 
 You can drop a call, its result, or linked signed thinking separately. The surviving calls and results keep their content and are sent as ordinary history. If that would change an entry before `start`, the draft is rejected and the model is asked to move `start` earlier or keep the exchange intact.
 

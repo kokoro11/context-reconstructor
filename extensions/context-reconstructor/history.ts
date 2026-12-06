@@ -35,7 +35,6 @@ export interface Row {
 }
 
 const REDACTED_PLACEHOLDER = "[Reasoning redacted]";
-const SUMMARY_PREFIX = "[Context summary]\n";
 const SUMMARY_USAGE: AssistantMessage["usage"] = {
   input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
@@ -73,7 +72,7 @@ export function readRecord(value: unknown): RecordData | undefined {
 
 function summaryMessage(summary: string, timestamp: number): AgentMessage {
   return {
-    role: "custom", customType: RECORD_TYPE, content: SUMMARY_PREFIX + summary, display: false, timestamp,
+    role: "custom", customType: RECORD_TYPE, content: summary, display: false, timestamp,
   };
 }
 
@@ -192,11 +191,6 @@ export function rowHead(row: Row, limit: number): string {
       const head = `$ ${message.command}\n`.slice(0, limit);
       return head + message.output.slice(0, limit - head.length);
     }
-    case "custom":
-      if (row.role === "SUMMARY" && typeof message.content === "string") {
-        return message.content.slice(SUMMARY_PREFIX.length, SUMMARY_PREFIX.length + limit);
-      }
-      return contentHead(message.content, limit);
     default: return contentHead(message.content, limit);
   }
 }
@@ -244,8 +238,8 @@ export function renderHistory(rows: readonly Row[], {
     blocks = [];
     unchanged = true;
   };
-  const addSummary = (text: string, timestamp: number) => {
-    const content: TextContent[] = [{ type: "text", text }];
+  const addSummary = (body: string, timestamp: number) => {
+    const content: TextContent[] = [{ type: "text", text: `<context_summary_message>\n${body}\n</context_summary_message>` }];
     if (summaryRole === "user") {
       messages.push({ role: "user", content, timestamp });
     } else {
@@ -284,7 +278,7 @@ export function renderHistory(rows: readonly Row[], {
     }
     flush();
     if (edit && (row.role === "SUMMARY" || edit.summary)) {
-      addSummary(SUMMARY_PREFIX + edit.text, message.timestamp);
+      addSummary(edit.text, message.timestamp);
     } else if (row.role === "SUMMARY" && message.role === "custom" && typeof message.content === "string") {
       addSummary(message.content, message.timestamp);
     } else if (asHistory && message.role === "toolResult") {
@@ -306,6 +300,6 @@ export function renderHistory(rows: readonly Row[], {
     }
   }
   flush();
-  if (summary !== undefined) addSummary(SUMMARY_PREFIX + summary, messages.at(-1)?.timestamp ?? 0);
+  if (summary !== undefined) addSummary(summary, messages.at(-1)?.timestamp ?? 0);
   return messages;
 }
