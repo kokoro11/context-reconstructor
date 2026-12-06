@@ -1,7 +1,7 @@
 /** Render reconstruction notices and edit records as chat cards. */
 
 import { stripVTControlCharacters } from "node:util";
-import { contentText, getSystemMessageText, type AssistantMessage, type TranscriptContext } from "@earendil-works/pi-ai";
+import { contentText, type AssistantMessage } from "@earendil-works/pi-ai";
 import type { EntryRenderOptions, ExtensionAPI, Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
 import { Box, Spacer, Text } from "@earendil-works/pi-tui";
 import { readRecord, RECORD_TYPE, type RecordData } from "./history.ts";
@@ -9,7 +9,6 @@ import { readRecord, RECORD_TYPE, type RecordData } from "./history.ts";
 export const NOTICE_TYPE = "context-reconstructor:notice";
 type Tone = "info" | "warning" | "error";
 const DETAILS = {
-  index: { hint: "to view index" },
   request: { hint: "to view request" },
   script: { hint: "to view edit plan" },
   reply: { label: "Model reply", hint: "to view reply" },
@@ -46,31 +45,13 @@ export function plainText(text: string): string {
   return stripVTControlCharacters(text).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
 }
 
-export function requestDetail({ messages }: TranscriptContext): CardDetail {
-  const sections: string[] = [];
-  for (const message of messages) {
-    if (message.role === "system") {
-      sections.push(`[SYSTEM]\n${getSystemMessageText(message)}`);
-      if (message.toolsAdded?.length) sections.push(`[TOOLS]\n${JSON.stringify(message.toolsAdded, null, 2)}`);
-    } else if (message.role === "user") {
-      sections.push(`[USER]\n${contentText(message.content)}`);
-    } else {
-      sections.push(`[${message.role.toUpperCase()}]\n${JSON.stringify(message, null, 2)}`);
-    }
-  }
-  return { kind: "request", text: sections.join("\n\n") };
+export function requestDetail(guide: string, input: string): CardDetail {
+  return { kind: "request", text: `[SYSTEM]\n${guide}\n\n[USER]\n${input}` };
 }
 
 export function replyDetail(response: AssistantMessage): CardDetail | undefined {
-  const sections: string[] = [];
-  for (const block of response.content) {
-    if (block.type === "text" && block.text.trim()) {
-      sections.push(block.text);
-    } else if (block.type === "toolCall") {
-      sections.push(`[TOOLCALL ${block.name}]\n${block.argumentsError ?? JSON.stringify(block.arguments, null, 2)}`);
-    }
-  }
-  return sections.length ? { kind: "reply", text: sections.join("\n\n") } : undefined;
+  const text = contentText(response.content, "");
+  return text.trim() ? { kind: "reply", text } : undefined;
 }
 
 function entryCount(count: number): string {
@@ -117,9 +98,6 @@ export function registerTranscript(pi: ExtensionAPI) {
   };
   return {
     notice,
-    index(text: string, headline = "Asking the model for an edit plan…") {
-      notice(headline, "info", { kind: "index", text });
-    },
     retry(attempt: number, maxAttempts: number, reason: string, detail?: CardDetail) {
       notice(`Attempt ${attempt}/${maxAttempts} rejected: ${reason}`, "error", detail);
     },
@@ -129,5 +107,3 @@ export function registerTranscript(pi: ExtensionAPI) {
     },
   };
 }
-
-export type ReconstructionTranscript = ReturnType<typeof registerTranscript>;

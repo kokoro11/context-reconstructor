@@ -10,7 +10,7 @@ import { RECORD_TYPE } from "../extensions/context-reconstructor/history.ts";
 import { answerText, fixture, LONG_ANSWER, userText } from "./fixture.ts";
 
 function plan(script: string) {
-  return fauxAssistantMessage(fauxToolCall("reconstruct", { input: script }));
+  return fauxAssistantMessage(script);
 }
 
 function assertRequestCard(card: string | undefined, context: TranscriptContext) {
@@ -21,9 +21,9 @@ function assertRequestCard(card: string | undefined, context: TranscriptContext)
   assert.equal(user.role, "user");
   assert.equal(typeof system.content, "string");
   assert.equal(typeof user.content, "string");
-  const tools = JSON.stringify(system.toolsAdded, null, 2);
+  assert.equal(system.toolsAdded?.length ?? 0, 0);
   assert.equal(card.slice(card.indexOf("\n") + 1).trimStart(),
-    `[SYSTEM]\n${system.content}\n\n[TOOLS]\n${tools}\n\n[USER]\n${user.content}`);
+    `[SYSTEM]\n${system.content}\n\n[USER]\n${user.content}`);
 }
 
 test("automatic reconstruction replaces a rejected draft before sending the edited history", async () => {
@@ -164,17 +164,19 @@ test("manual progress shows the complete model request and the result directly s
         chatDuringPlanning = chat.at(-1);
         assertRequestCard(renderEntry(manager.getLeafEntry()!, true, 2048), context);
         assert.ok(userText(context).startsWith(
-          'User focus: "keep the evidence"\n\nThis is not a user message! You should reconstruct now.\nCompaction Hint:\n',
+          'User focus: "keep the evidence"\n\nCompaction Hint:\n',
         ));
         return fauxAssistantMessage('```text\nstart #2\ntruncate #2 "short evidence"\n```');
       },
       (context) => { outgoing = context; return fauxAssistantMessage("continued"); },
     ]);
     await session.prompt("initial request");
-    const system = getCurrentSystemMessage(manager.buildSessionProjection().messages);
+    const { messages } = manager.buildSessionProjection();
+    const system = getCurrentSystemMessage(messages);
     assert.ok(system);
     const originalTokens = estimateTokens(system) + 4 + 7; // User and assistant text.
     await session.prompt("/reconstruct keep the evidence");
+    assert.deepEqual(manager.buildSessionProjection().messages, messages);
     assert.match(chatDuringPlanning ?? "", /\[reconstruct\].*ctrl\+o.*request/);
     assert.equal(renderEntry(manager.getLeafEntry()!, true, 2048),
       '[reconstruct] Context reconstructed: 0 entries dropped, 1 entry truncated; 2 entries kept, 0 summaries written; ' +
@@ -328,34 +330,34 @@ test("retries a result deletion that would reformat a call before start", async 
   }
 });
 
-test("shows invalid tool arguments in chat and can apply a plan on the third attempt", async () => {
+test("rejects tool calls and unfinished scripts before applying a complete text reply", async () => {
   const { session, manager, faux, chat, renderEntry } = await fixture(false);
-  const malformed = { ...fauxToolCall("reconstruct", {}), argumentsError: 'Invalid JSON: {"input":' };
   try {
     let outgoing!: TranscriptContext;
     faux.setResponses([
       fauxAssistantMessage(LONG_ANSWER),
-      fauxAssistantMessage([fauxText("Here is the draft."), malformed]),
+      fauxAssistantMessage([
+        fauxText("Here is the draft."),
+        fauxToolCall("reconstruct", { input: "start #2\ndrop #2" }),
+      ], { stopReason: "toolUse" }),
       (context) => {
-        assert.match(userText(context), /invalid reconstruct tool call/);
-        return fauxAssistantMessage(fauxToolCall("reconstruct", { input: "start #2\ndrop #2" }), { stopReason: "length" });
+        assert.match(userText(context), /did not finish the edit plan/);
+        return fauxAssistantMessage("start #2\ndrop #2", { stopReason: "length" });
       },
       (context) => {
         assert.match(userText(context), /output limit/);
         assert.equal(manager.getBranch().some((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE), false);
-        return plan('start #2\ntruncate #2 "usable evidence"');
+        return fauxAssistantMessage([fauxThinking("internal thoughts"), fauxText('start #2\ntruncate #2 "usable evidence"')]);
       },
       (context) => { outgoing = context; return fauxAssistantMessage("continued"); },
     ]);
     await session.prompt("initial request");
     await session.prompt("/reconstruct");
-    const rejected = manager.getBranch().find((entry) => renderEntry(entry)?.includes("invalid reconstruct tool call"));
+    const rejected = manager.getBranch().find((entry) => renderEntry(entry)?.includes("did not finish the edit plan"));
     assert.ok(rejected);
     assert.match(renderEntry(rejected) ?? "", /ctrl\+o.*reply/);
     const expanded = renderEntry(rejected, true) ?? "";
     assert.match(expanded, /Here is the draft\./);
-    assert.match(expanded, /reconstruct/);
-    assert.ok(expanded.includes(malformed.argumentsError));
     assert.match(chat.at(-1) ?? "", /1 entry truncated/);
     await session.prompt("continue");
     assert.equal(answerText(outgoing), "usable evidence");

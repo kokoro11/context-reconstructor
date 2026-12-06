@@ -1,6 +1,5 @@
 {
   "context-reconstructor": {
-    "trigger": { "type": "default" },
-    "toolMode": false
+    "trigger": { "type": "default" }
   }
 }

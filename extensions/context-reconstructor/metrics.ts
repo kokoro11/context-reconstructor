@@ -3,13 +3,13 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { getCurrentSystemMessage } from "@earendil-works/pi-ai";
 import { estimateTokens } from "@earendil-works/pi-coding-agent";
-import { isToolReminder, renderHistory, type Edit, type ReconstructionStats, type RenderOptions, type Row } from "./history.ts";
+import { renderHistory, type Edit, type ReconstructionStats, type RenderOptions, type Row } from "./history.ts";
 
 export function contextTokens(messages: readonly AgentMessage[]): number {
   const system = getCurrentSystemMessage(messages);
   let tokens = system ? estimateTokens(system) : 0;
   for (const message of messages) {
-    if (message.role !== "system" && !isToolReminder(message)) tokens += estimateTokens(message);
+    if (message.role !== "system") tokens += estimateTokens(message);
   }
   return tokens;
 }

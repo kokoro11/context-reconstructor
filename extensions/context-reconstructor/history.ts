@@ -6,7 +6,6 @@ import type { AssistantMessage, TextContent } from "@earendil-works/pi-ai";
 import { estimateTokens, type SessionProjection } from "@earendil-works/pi-coding-agent";
 
 export const RECORD_TYPE = "context-reconstructor";
-export const REMINDER_TYPE = "context-reconstructor:reminder";
 type AssistantBlock = AssistantMessage["content"][number];
 type ThinkingBlock = Extract<AssistantBlock, { type: "thinking" }>;
 type Role = "SYSTEM" | "USER" | "ASSISTANT" | "THINK" | "TOOLCALL" | "TOOLRESULT" | "SUMMARY" | "BASH" | "CUSTOM";
@@ -55,10 +54,6 @@ const ROLES = {
   bashExecution: "BASH",
   custom: "CUSTOM",
 } as const satisfies Record<string, Role>;
-
-export function isToolReminder(message: AgentMessage): boolean {
-  return message.role === "custom" && message.customType === REMINDER_TYPE;
-}
 
 function isEdit(value: unknown): value is Edit {
   return value === null || (typeof value === "object" && value !== null &&
@@ -142,7 +137,7 @@ export function indexHistory(projection: HistoryProjection, request?: readonly A
     for (let i = 0; i < messages.length; i++) {
       const message = request?.[messageIndex] ?? messages[i];
       messageIndex++;
-      if (isToolReminder(message) || (message.role === "bashExecution" && message.excludeFromContext)) continue;
+      if (message.role === "bashExecution" && message.excludeFromContext) continue;
       if (pendingResults?.size && message.role !== "toolResult" && message.role !== "system") {
         pendingResults.clear();
         flushTails();
@@ -169,8 +164,7 @@ export function indexHistory(projection: HistoryProjection, request?: readonly A
     if (summary !== undefined) {
       const key = `${sourceEntry.id}:summary`;
       const message = summaryMessage(summary, Date.parse(sourceEntry.timestamp));
-      // A tool can save its edit record before Pi saves its result. The summary
-      // is a user message, so place it after the whole native result batch.
+      // A summary is a user message; keep it outside a native tool exchange.
       if (pendingResults?.size) (queuedTails ??= []).push([key, message]);
       else add(key, "SUMMARY", message);
     }

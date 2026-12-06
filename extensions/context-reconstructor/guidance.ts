@@ -1,15 +1,13 @@
-/** Share the Edit-Script instructions between isolated planning and the in-session tool. */
+/** Define the instructions for writing and correcting an Edit-Script. */
 
 import { REJECT_MARKER } from "./script.ts";
 
 export const MAX_PREVIEW_BYTES = 128;
-export const COMPACTION_HINT = "This is not a user message! You should reconstruct now.\nCompaction Hint:\n";
-const SUBMIT = `Send the Edit-Script as the raw text input of one \`reconstruct\` tool call. If the tool takes JSON arguments, put that text in \`input\`. If tools are unavailable, reply with the script alone.`;
+const SUBMIT = `Reply with the Edit-Script as plain text, starting with \`start #N\`.`;
 const RANGE_FORMAT = `Ranges are inclusive. Write \`#N~M\`. Within a mixed range, apply edits only to unprotected entries. A drop or truncate aimed solely at \`[protected]\` entries rejects the plan. Use disjoint ranges and list indexed edits in ascending order where possible. An overlap rejects the entire plan.`;
 const START_FORMAT = `\`start #N\` must be the first line and appear once. Entries #0 through #(N-1) stay byte-for-byte unchanged.`;
 const KEEP_DEFAULT = `Unlisted entries default to \`keep\`. Use \`drop\` to remove specific entries. Adding \`summary>\` alone leaves the original entries in place. Only \`drop_all_think\` can remove unlisted entries.`;
 const REJECT_FORMAT = `\`${REJECT_MARKER}\`: Include it anywhere in the script to reject the entire draft and ask for a fresh one.`;
-const TOOL_WORKFLOW = `When you receive a Compaction Hint, send your Edit-Script directly to \`reconstruct\`. To reconstruct on your own, send \`index\` first to get a current index. If the tool takes JSON arguments, put the text in \`input\`. Get a new index if the tool reports that none is active. Continue the user's task after reconstruction.`;
 
 const COMMANDS = `## Available operations
 
@@ -58,10 +56,10 @@ For longer summaries, use the relevant parts of Pi's checkpoint structure:
 - **Next Steps**: What to do next, in order.
 - **Critical Context**: Evidence needed to resume. Preserve exact paths, function names, and error messages when visible.`;
 
-export function editGuide(summaryGuide = DEFAULT_SUMMARY_GUIDE, toolMode = false): string {
+export function editGuide(summaryGuide = DEFAULT_SUMMARY_GUIDE): string {
   return `Use an Edit-Script to shrink the indexed conversation. Choose the latest start that frees enough space. Preserve the user's current intent, recent evidence, and entries you cannot assess.
 
-${toolMode ? TOOL_WORKFLOW : SUBMIT}
+${SUBMIT}
 
 ${OPERATIONS}${summaryGuide ? `\n\n## Summary writing guide\n\n${summaryGuide}` : ""}`;
 }
