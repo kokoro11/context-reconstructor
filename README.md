@@ -56,7 +56,7 @@ With `toolMode: true`, Pi always offers the `reconstruct` tool with its instruct
 
 ## How edits work
 
-For each reconstruction, the model sees roles, estimated token counts, and previews of up to 128 UTF-8 bytes per entry. Index numbers are temporary and may change after reconstruction. The model submits instructions like these:
+For each reconstruction, the model sees roles, estimated token counts, and previews of up to 128 UTF-8 bytes per entry. Protected entries still show previews, except `SYSTEM`. Index numbers are temporary and may change after reconstruction. The model submits instructions like these:
 
 ```text
 start #3

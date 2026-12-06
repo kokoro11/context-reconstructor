@@ -25,7 +25,7 @@ for (const trigger of [
           assert.ok(userText(context).startsWith(
             "This is not a user message! You should reconstruct now.\nCompaction Hint:\n",
           ));
-          assert.match(userText(context), /^#1 USER \[protected\]$/m);
+          assert.match(userText(context), /^#1 USER \[protected\] "first request"$/m);
           return fauxAssistantMessage(fauxToolCall("reconstruct", { input: 'start #1\ndrop #1\ntruncate #2 "evidence"' }));
         },
         (context) => { outgoing = context; return fauxAssistantMessage("continued"); },
@@ -173,10 +173,6 @@ test("manual reconstruction protects configured roles and both entries for the n
     await session.prompt("Keep the request.");
     await session.prompt("/reconstruct");
     await session.prompt("/reconstruct");
-    const lines = hint.split("\n");
-    for (const row of ["#1 USER", "#3 TOOLCALL", "#5 TOOLRESULT", "#7 ASSISTANT", "#8 SUMMARY"]) {
-      assert.ok(lines.includes(`${row} [protected]`), hint);
-    }
     assert.match(chat.at(-1) ?? "", /Context partially reconstructed/);
     await session.prompt("Continue.");
     assert.equal(userText(outgoing),
@@ -186,7 +182,19 @@ test("manual reconstruction protects configured roles and both entries for the n
       ? message.content.filter((block) => block.type === "toolCall")
       : []);
     assert.deepEqual(history.map((call) => call.name), ["lookup"]);
-    assert.deepEqual(outgoing.messages.filter((message) => message.role === "toolResult").map((message) => message.toolName), ["lookup"]);
+    const results = outgoing.messages.filter((message) => message.role === "toolResult");
+    assert.deepEqual(results.map((message) => message.toolName), ["lookup"]);
+    const lines = hint.split("\n");
+    for (const row of [
+      "#0 SYSTEM [protected]",
+      '#1 USER [protected] "Keep the request."',
+      '#3 TOOLCALL [protected] "lookup {}"',
+      `#5 TOOLRESULT [protected] ${JSON.stringify(contentText(results[0].content))}`,
+      '#7 ASSISTANT [protected] "Keep the answer."',
+      '#8 SUMMARY [protected] "Keep the summary."',
+    ]) {
+      assert.ok(lines.includes(row), hint);
+    }
     assert.deepEqual(errors, []);
   } finally {
     session.dispose();
@@ -214,9 +222,9 @@ test("tool mode keeps the system and tools stable across a threshold and a model
         const result = context.messages.find((m) => m.role === "toolResult" && m.toolCallId === "inspect");
         assert.ok(result?.role === "toolResult");
         const hint = contentText(result.content);
-        assert.match(hint, /#1 USER \[protected\]/);
+        assert.match(hint, /^#1 USER \[protected\] "initial request"$/m);
         assert.match(hint, /#2 ASSISTANT \[\d+ tok\] "large evidence/);
-        assert.match(hint, /#3 USER \[protected\]/);
+        assert.match(hint, /^#3 USER \[protected\] "next request"$/m);
         header = hint.split("\n", 1)[0];
         assert.match(header, /^index \S+$/);
         return fauxAssistantMessage(fauxToolCall("reconstruct", {

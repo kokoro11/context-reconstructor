@@ -36,8 +36,9 @@ export function compressionHint(rows: readonly Row[], characterBudget: number): 
     const row = rows[i];
     const head = `#${i} ${row.role} ` + (row.protected ? "[protected]" : `[${rowTokens(row)} tok]`);
     heads.push(head);
-    headerLength += head.length + (row.protected ? 1 : 4);
-    if (!row.protected) previews++;
+    const showPreview = row.role !== "SYSTEM";
+    headerLength += head.length + (showPreview ? 4 : 1);
+    if (showPreview) previews++;
   }
   if (headerLength > characterBudget) return undefined;
   // The input budget covers JSON escapes and the ellipsis in addition to the UTF-8 prefix.
@@ -45,9 +46,9 @@ export function compressionHint(rows: readonly Row[], characterBudget: number): 
   const limit = Math.min(MAX_PREVIEW_BYTES, Math.max(0, room - 3));
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
-    if (row.protected) continue;
+    if (row.role === "SYSTEM") continue;
     const source = rowHead(row, limit + 1);
-    if (row.role === "THINK" && !source) continue;
+    if (row.role === "THINK" && !source && !row.protected) continue;
     const head = utf8Prefix(source, limit);
     let quoted = JSON.stringify(head.length < source.length && room >= 3 ? head + "..." : head);
     if (quoted.length > room + 2) {

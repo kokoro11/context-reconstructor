@@ -50,8 +50,8 @@ test("automatic reconstruction replaces a rejected draft before sending the edit
     await session.prompt("new prompt");
     assert.equal(faux.getPendingResponseCount(), 0);
     const hint = userText(requests[1]);
-    assert.match(hint, /#0 SYSTEM \[protected\]/);
-    assert.match(hint, /^#1 USER \[protected\]$/m);
+    assert.match(hint, /^#0 SYSTEM \[protected\]$/m);
+    assert.match(hint, /^#1 USER \[protected\] "original request"$/m);
     const preview = /^#2 ASSISTANT \[\d+ tok\] (".*")$/m.exec(hint)?.[1];
     assert.ok(preview);
     assert.equal(JSON.parse(preview), "large evidence " + "🦉".repeat(28) + "...");
@@ -200,7 +200,7 @@ test("reconstruct-ctx posts an info notice without sending it or adding session 
     await session.prompt("initial request");
     const entriesBefore = manager.getEntries().slice();
     await session.prompt("/reconstruct-ctx");
-    assert.match(preview, /^#1 USER \[protected\]$/m);
+    assert.match(preview, /^#1 USER \[protected\] "initial request"$/m);
     assert.deepEqual(manager.getEntries(), entriesBefore);
     assert.equal(faux.getPendingResponseCount(), 1);
     await session.prompt("/reconstruct");
