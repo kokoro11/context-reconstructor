@@ -201,6 +201,51 @@ test("manual reconstruction protects configured roles and both entries for the n
   }
 });
 
+test("manual reconstruction in tool mode shows and sends only a reminder in the current conversation", async () => {
+  const { session, faux, manager, errors, renderEntry } = await fixture(false, undefined, {
+    "context-reconstructor": {
+      trigger: { type: "context-tokens", value: 2000 }, noMidRunTrigger: false, toolMode: true,
+    },
+  });
+  const requests: TranscriptContext[] = [];
+  try {
+    faux.setResponses([
+      (context) => { requests.push(context); return fauxAssistantMessage(LONG_ANSWER); },
+      (context) => {
+        requests.push(context);
+        return fauxAssistantMessage(fauxToolCall("reconstruct", { input: "index" }, { id: "manual-index" }));
+      },
+      (context) => { requests.push(context); return fauxAssistantMessage("Context reviewed."); },
+    ]);
+    await session.prompt("Initial request.");
+    await session.prompt("/reconstruct keep the decisions");
+    await session.waitForIdle();
+
+    assert.equal(faux.getPendingResponseCount(), 0);
+    assert.equal(answerText(requests[1]), LONG_ANSWER);
+    assert.deepEqual(getCurrentSystemMessage(requests[1].messages), getCurrentSystemMessage(requests[0].messages));
+    assert.doesNotMatch(userText(requests[1]), /Compaction Hint:|Context threshold reached/);
+    assert.doesNotMatch(userText(requests[2]), /Context threshold reached/);
+    const reminder = requests[1].messages.at(-1);
+    assert.ok(reminder?.role === "user");
+    assert.match(contentText(reminder.content), /reconstruct tool/);
+    assert.match(contentText(reminder.content), /keep the decisions/);
+    const entry = manager.getBranch().find((item) => item.type === "custom_message" && item.display);
+    assert.ok(entry);
+    const card = renderEntry(entry, true, 2048);
+    assert.ok(card);
+    assert.doesNotMatch(card, /\[SYSTEM\]|\[TOOLS\]/);
+    assert.ok(card.endsWith(contentText(reminder.content)));
+    const result = requests[2].messages.find((message) => message.role === "toolResult" && message.toolCallId === "manual-index");
+    assert.ok(result?.role === "toolResult");
+    assert.equal(result.isError, false);
+    assert.match(contentText(result.content), /^#2 ASSISTANT .*"large evidence/m);
+    assert.deepEqual(errors, []);
+  } finally {
+    session.dispose();
+  }
+});
+
 test("tool mode keeps the system and tools stable across a threshold and a model-driven edit", async () => {
   const summaryGuide = "Write only the remaining work.";
   const { session, faux, manager, errors, chat } = await fixture(false, undefined, {

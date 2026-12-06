@@ -18,7 +18,7 @@ import type { PlanRejection } from "./script.ts";
 import { DEFAULT_SETTINGS, readSettings, threshold } from "./settings.ts";
 import { RECONSTRUCT_TOOL } from "./tool-input.ts";
 import { registerToolMode } from "./tool-mode.ts";
-import { NOTICE_TYPE, registerTranscript, replyDetail, requestDetail, type CardDetail } from "./transcript.ts";
+import { NOTICE_TYPE, REMINDER_TYPE, registerTranscript, replyDetail, requestDetail, type CardDetail } from "./transcript.ts";
 
 type Reconstruction =
   | { status: "applied" }
@@ -72,7 +72,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
   let editTime: number | undefined;
   let active: AbortController | undefined;
   let shuttingDown = false;
-  let firstUserRequest = false;
+  let runStart: "user" | "reminder" | undefined;
   let lastAttempt: { message: string; model: ExtensionContext["model"] } | undefined;
   let settings = DEFAULT_SETTINGS;
   let toolMode: ReturnType<typeof registerToolMode> | undefined;
@@ -81,7 +81,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
   function clearRun(): void {
     active?.abort();
     active = undefined;
-    firstUserRequest = false;
+    runStart = undefined;
     lastAttempt = undefined;
     toolMode?.setRequest();
   }
@@ -208,7 +208,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     }
   });
   pi.on("before_agent_start", (event) => {
-    firstUserRequest = event.messageType === "user";
+    runStart = event.messageType === "user" ? "user" : event.message.customType === REMINDER_TYPE ? "reminder" : undefined;
     if (toolMode && event.systemPromptOptions.selectedTools.includes(RECONSTRUCT_TOOL)) {
       event.systemPromptOptions.sections[RECORD_TYPE] = toolGuide;
     }
@@ -233,8 +233,26 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
         notice("Wait for the current request to finish before reconstructing.", "warning");
         return;
       }
+      const focus = args.trim();
+      if (toolMode) {
+        if (!ctx.model) {
+          notice("Select a model before reconstructing.", "warning");
+          return;
+        }
+        if (!pi.getActiveTools().includes(RECONSTRUCT_TOOL)) {
+          notice("Enable the reconstruct tool before requesting an edit plan.", "warning");
+          return;
+        }
+        const reminder = "For this turn, use the reconstruct tool to review the current context and apply any useful edits. Report the result briefly.";
+        pi.sendMessage({
+          customType: REMINDER_TYPE,
+          content: focus ? `${reminder}\n\nUser focus: ${JSON.stringify(focus)}` : reminder,
+          display: true,
+        }, { triggerTurn: true });
+        return;
+      }
       const rows = indexHistory(ctx.sessionManager.buildSessionProjection());
-      const result = await reconstruct(rows, ctx, args.trim());
+      const result = await reconstruct(rows, ctx, focus);
       if (shuttingDown || result.status === "applied") return;
       if (result.status === "failed") notice(`Reconstruction failed: ${result.reason}`, "error", result.detail);
       else notice(`Context unchanged: ${result.reason}`, "info", result.detail);
@@ -245,8 +263,9 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
   pi.on("context_with_system", async (event, ctx) => {
     // A submitted user prompt permits one check. Tool turns and retries still
     // get the edited history, but never rearm the check.
-    const mayTrigger = !settings.noMidRunTrigger || firstUserRequest;
-    firstUserRequest = false;
+    const manualReminder = runStart === "reminder";
+    const mayTrigger = !manualReminder && (!settings.noMidRunTrigger || runStart === "user");
+    runStart = undefined;
     const trigger = mayTrigger ? threshold(settings.trigger, pi, ctx.model) : Infinity;
     const hasEdits = editTime !== undefined;
     if (!toolMode && !hasEdits && (active || trigger === Infinity)) return;
@@ -261,16 +280,19 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     const messages = hasEdits ? renderHistory(rows) : event.messages;
     const estimate = trigger === Infinity ? 0 : hasEdits ? contextTokens(messages) : originalEstimate;
     if (toolMode) {
+      // A manual reminder already covers this user request, including follow-up tool turns.
+      if (manualReminder && toolUser) lastAttempt = { message: toolUser, model: ctx.model };
       if (toolUser && Math.max(usage, estimate) > trigger &&
           (lastAttempt?.message !== toolUser || lastAttempt.model !== ctx.model) &&
           pi.getActiveTools().includes(RECONSTRUCT_TOOL)) {
         lastAttempt = { message: toolUser, model: ctx.model };
-        notice("Context threshold reached. The model can use reconstruct.");
+        const content = "Context threshold reached. Use the reconstruct tool if older entries can be dropped or shortened.";
+        notice("Context threshold reached. The model can use reconstruct.", "info", { kind: "request", text: content });
         return {
           messages: [...messages, {
             role: "custom",
             customType: NOTICE_TYPE,
-            content: "Context threshold reached. Use the reconstruct tool if older entries can be dropped or shortened.",
+            content,
             display: false,
             timestamp: Date.now(),
           }],

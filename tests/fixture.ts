@@ -49,10 +49,16 @@ export async function fixture(automatic: boolean, previous?: SessionManager, con
   const errors: unknown[] = [];
   const theme = { fg: (_color: string, text: string) => text, bg: (_color: string, text: string) => text } as Theme;
   const renderEntry = (entry: SessionEntry, expanded = false, width = 132) => {
-    if (entry.type !== "custom") return undefined;
-    return session.extensionRunner.getEntryRenderer(entry.customType)?.(entry, {
-      expanded, keyText: () => "ctrl+o", keyHint: (_key, description) => `ctrl+o ${description}`,
-    }, theme)?.render(width).map((line) => line.slice(1).trimEnd()).join("\n").trim();
+    const options = { expanded, keyText: () => "ctrl+o", keyHint: (_key: string, description: string) => `ctrl+o ${description}` };
+    const runner = session.extensionRunner;
+    const component = entry.type === "custom"
+      ? runner.getEntryRenderer(entry.customType)?.(entry, options, theme)
+      : entry.type === "custom_message" && entry.display
+        ? runner.getMessageRenderer(entry.customType)?.({
+          ...entry, role: "custom", timestamp: Date.parse(entry.timestamp),
+        }, { ...options, outputPad: 1 }, theme)
+        : undefined;
+    return component?.render(width).map((line) => line.slice(1).trimEnd()).join("\n").trim();
   };
   const chat: string[] = [];
   session.subscribe((event) => {
