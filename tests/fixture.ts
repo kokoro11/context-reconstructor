@@ -11,11 +11,11 @@ import contextReconstructor from "../extensions/context-reconstructor/index.ts";
 
 export const LONG_ANSWER = "large evidence ".repeat(600);
 
-export async function fixture(automatic: boolean, previous?: SessionManager, config?: object, modelId = "editor") {
+export async function fixture(automatic: boolean, previous?: SessionManager, config?: object) {
   mkdirSync(".temp", { recursive: true });
   const cwd = previous?.getCwd() ?? mkdtempSync(resolve(".temp", "pi-test-"));
   const agentDir = join(cwd, "agent");
-  const faux = fauxProvider({ models: [{ id: modelId, contextWindow: 8192, maxTokens: 2048 }] });
+  const faux = fauxProvider({ models: [{ id: "editor", contextWindow: 8192, maxTokens: 2048 }] });
   const defaults = {
     compaction: { enabled: automatic, reserveTokens: 6692, keepRecentTokens: 200 },
     retry: { enabled: false },

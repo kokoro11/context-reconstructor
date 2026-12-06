@@ -35,10 +35,6 @@ export interface Row {
 }
 
 const REDACTED_PLACEHOLDER = "[Reasoning redacted]";
-const SUMMARY_USAGE: AssistantMessage["usage"] = {
-  input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
-  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-};
 
 const ROLES = {
   system: "SYSTEM",
@@ -220,12 +216,9 @@ interface RenderOptions {
   changes?: ReadonlyMap<string, Edit>;
   summary?: string;
   detached?: ReadonlySet<string>;
-  summaryRole?: "user" | "assistant";
 }
 
-export function renderHistory(rows: readonly Row[], {
-  changes, summary, detached, summaryRole = "assistant",
-}: RenderOptions = {}): AgentMessage[] {
+export function renderHistory(rows: readonly Row[], { changes, summary, detached }: RenderOptions = {}): AgentMessage[] {
   const messages: AgentMessage[] = [];
   const calls = new Set<string>();
   let assistant: AssistantMessage | undefined;
@@ -239,16 +232,11 @@ export function renderHistory(rows: readonly Row[], {
     unchanged = true;
   };
   const addSummary = (body: string, timestamp: number) => {
-    const content: TextContent[] = [{ type: "text", text: `<context_summary_message>\n${body}\n</context_summary_message>` }];
-    if (summaryRole === "user") {
-      messages.push({ role: "user", content, timestamp });
-    } else {
-      // These are plain history notes; they carry no provider response or usage metadata.
-      messages.push({
-        role: "assistant", content, timestamp, stopReason: "stop",
-        api: RECORD_TYPE, provider: RECORD_TYPE, model: RECORD_TYPE, usage: SUMMARY_USAGE,
-      });
-    }
+    messages.push({
+      role: "user",
+      content: [{ type: "text", text: `<context_summary_message>\n${body}\n</context_summary_message>` }],
+      timestamp,
+    });
   };
 
   for (const row of rows) {
