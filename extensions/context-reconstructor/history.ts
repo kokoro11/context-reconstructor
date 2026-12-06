@@ -110,6 +110,8 @@ export function indexHistory(projection: HistoryProjection, request?: readonly A
 
   const rows: Row[] = [];
   let messageIndex = 0;
+  let pendingResults: Set<string> | undefined;
+  let queuedTails: [key: string, message: AgentMessage][] | undefined;
   const add = (key: string, role: Role, message: AgentMessage, block?: AssistantBlock, reasoningTokens?: number) => {
     const protectedRow = role === "SYSTEM";
     const edit = protectedRow ? undefined : edits.get(key);
@@ -118,6 +120,11 @@ export function indexHistory(projection: HistoryProjection, request?: readonly A
       key, role: edit?.summary ? "SUMMARY" : role, protected: protectedRow, message, block, edit,
       detached: detached.has(key), reasoningTokens,
     });
+  };
+  const flushTails = () => {
+    if (!queuedTails) return;
+    for (const [key, message] of queuedTails) add(key, "SUMMARY", message);
+    queuedTails = undefined;
   };
   if (projection.messages[0]?.role !== "system") {
     // An empty or legacy branch may have no saved system entry yet.
@@ -128,6 +135,10 @@ export function indexHistory(projection: HistoryProjection, request?: readonly A
       const message = request?.[messageIndex] ?? messages[i];
       messageIndex++;
       if (isToolReminder(message) || (message.role === "bashExecution" && message.excludeFromContext)) continue;
+      if (pendingResults?.size && message.role !== "toolResult" && message.role !== "system") {
+        pendingResults.clear();
+        flushTails();
+      }
       const key = `${sourceEntry.id}:${i}`;
       if (message.role === "assistant" && message.content.length) {
         // Provider usage is per response. It belongs to a row only if it describes one THINK block.
@@ -136,17 +147,27 @@ export function indexHistory(projection: HistoryProjection, request?: readonly A
         for (let j = 0; j < message.content.length; j++) {
           const block = message.content[j];
           const role = block.type === "thinking" ? "THINK" : block.type === "toolCall" ? "TOOLCALL" : "ASSISTANT";
+          if (tails.size && block.type === "toolCall") (pendingResults ??= new Set()).add(block.id);
           add(`${key}:${j}`, role, message, block, j === thinkingIndex ? reasoning : undefined);
         }
       } else {
         add(key, ROLES[message.role], message);
+        if (message.role === "toolResult" && pendingResults?.delete(message.toolCallId) && !pendingResults.size) {
+          flushTails();
+        }
       }
     }
     const summary = tails.get(sourceEntry.id);
     if (summary !== undefined) {
-      add(`${sourceEntry.id}:summary`, "SUMMARY", summaryMessage(summary, Date.parse(sourceEntry.timestamp)));
+      const key = `${sourceEntry.id}:summary`;
+      const message = summaryMessage(summary, Date.parse(sourceEntry.timestamp));
+      // A tool can save its edit record before Pi saves its result. The summary
+      // is a user message, so place it after the whole native result batch.
+      if (pendingResults?.size) (queuedTails ??= []).push([key, message]);
+      else add(key, "SUMMARY", message);
     }
   }
+  flushTails();
   return rows;
 }
 

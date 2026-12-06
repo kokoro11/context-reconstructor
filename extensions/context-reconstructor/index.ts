@@ -202,7 +202,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     settings = readSettings(pi, (message) => notice(message, "warning"));
     if (settings.toolMode) {
       toolMode = registerToolMode(pi, save);
-      toolGuide = editGuide(settings.summaryGuide, true);
+      toolGuide = `This section is the manual for the reconstruct tool.\n\n${editGuide(settings.summaryGuide, true)}`;
     } else if (settings.noMidRunTrigger && settings.trigger.type !== "never") {
       pi.on("agent_before_settle", afterAssistant);
     }
@@ -212,7 +212,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
       : event.message.customType === REMINDER_TYPE ? { focus: contentText(event.message.content) } : undefined;
     toolMode?.setRequest();
     if (toolMode && event.systemPromptOptions.selectedTools.includes(RECONSTRUCT_TOOL)) {
-      event.systemPromptOptions.sections[RECORD_TYPE] = toolGuide;
+      event.systemPromptOptions.sections[RECONSTRUCT_TOOL] = toolGuide;
     }
   });
   pi.on("session_tree", (_event, ctx) => restore(ctx));

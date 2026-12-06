@@ -82,4 +82,4 @@ Reconstruction summaries are sent as `user` messages wrapped in `<context_summar
 
 You can drop a call, its result, or linked signed thinking separately. The surviving calls and results keep their content and are sent as ordinary history. If that would change an entry before `start`, the draft is rejected and the model is asked to move `start` earlier or keep the exchange intact.
 
-Unlisted entries stay intact unless `drop_all_think` applies. A malformed instruction rejects the draft for correction. Edits targeting protected or out-of-range entries, or overlapping another edit, are skipped and reported. Automatic reconstruction protects the latest user message and applies only edits that reduce the estimated context size.
+Unlisted entries stay intact unless `drop_all_think` applies. A malformed instruction rejects the draft for correction. Edits targeting protected or out-of-range entries, or overlapping another edit, are skipped and reported. The automatic isolated planner also protects the latest user message and applies only edits that reduce the estimated context size.

@@ -1,6 +1,7 @@
 /** Let the current model fetch a branch-local index and submit an Edit-Script against it. */
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { Text } from "@earendil-works/pi-tui";
 import type { RecordData, Row } from "./history.ts";
 import { resolvePlan } from "./plan.ts";
 import { compressionHint, MAX_PLAN_ATTEMPTS } from "./planner.ts";
@@ -21,10 +22,9 @@ export function registerToolMode(pi: ExtensionAPI, save: (record: RecordData, sc
   // Capture the history offered to the model, before the model's own tool
   // call is appended. A new user message, branch, or model invalidates a draft.
   function setRequest(rows?: Row[], nextModel?: ExtensionContext["model"]) {
-    const latestUser = rows?.findLast((row) => row.role === "USER");
-    if (!rows || user !== latestUser?.key || model !== nextModel) snapshot = undefined;
-    if (latestUser) latestUser.protected = true;
-    user = latestUser?.key;
+    const latestUser = rows?.findLast((row) => row.role === "USER")?.key;
+    if (!rows || user !== latestUser || model !== nextModel) snapshot = undefined;
+    user = latestUser;
     model = nextModel;
     visibleRows = rows;
     return user;
@@ -45,6 +45,9 @@ export function registerToolMode(pi: ExtensionAPI, save: (record: RecordData, sc
     description: "Submit a raw Edit-Script for the active compaction hint, or send index to request an index.",
     ...freeformInput,
     executionMode: "sequential",
+    renderCall(_args, theme) {
+      return new Text(theme.fg("toolTitle", theme.bold(RECONSTRUCT_TOOL)), 0, 0);
+    },
     async execute(_id, { input }, signal, _onUpdate, ctx) {
       signal?.throwIfAborted();
       if (input.trim() === "index") {

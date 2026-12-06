@@ -232,7 +232,7 @@ test("manual reconstruction sends and displays the compaction hint before the mo
     assert.ok(reminder?.role === "user");
     const hint = contentText(reminder.content);
     assert.ok(hint.startsWith(COMPACTION_START), hint);
-    assert.match(hint, /^#1 USER \[protected\] "Initial request\."$/m);
+    assert.match(hint, /^#1 USER \[\d+ tok\] "Initial request\."$/m);
     assert.match(hint, /^#2 ASSISTANT .*"large evidence/m);
     assert.match(hint, /keep the decisions/);
     assert.doesNotMatch(hint, /#3 CUSTOM/);
@@ -286,9 +286,12 @@ test("tool mode keeps the system and tools stable across a threshold and a model
         assert.match(contentText(invalid.content), /line 2.*drop/i);
         assert.equal(answerText(context), LONG_ANSWER);
         assert.equal(manager.getBranch().some((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE), false);
-        return fauxAssistantMessage(fauxToolCall("reconstruct", {
-          input: 'start #0\ndrop #0\ndrop #1\ntruncate #2 "short evidence"\ndrop #999\nsummary>\nremaining work',
-        }, { id: "apply" }));
+        return fauxAssistantMessage([
+          fauxToolCall("reconstruct", {
+            input: 'start #0\ndrop #0\ndrop #1\ntruncate #2 "short evidence"\ndrop #999\nsummary>\nremaining work',
+          }, { id: "apply" }),
+          fauxToolCall("lookup", {}, { id: "same-batch" }),
+        ]);
       },
       (context) => {
         requests.push(context);
@@ -300,8 +303,10 @@ test("tool mode keeps the system and tools stable across a threshold and a model
     await session.prompt("next request");
     assert.equal(faux.getPendingResponseCount(), 0);
     const system = getCurrentSystemMessage(requests[0].messages)!;
-    assert.ok(getSystemMessageText(system).includes(summaryGuide));
-    assert.doesNotMatch(getSystemMessageText(system), /For longer summaries/);
+    const prompt = getSystemMessageText(system);
+    assert.match(prompt, /<reconstruct>\nThis section is the manual for the reconstruct tool\./);
+    assert.doesNotMatch(prompt, /<context-reconstructor>|For longer summaries/);
+    assert.ok(prompt.includes(summaryGuide));
     assert.deepEqual(system.toolsAdded?.map((tool) => tool.name), ["reconstruct"]);
     assert.equal(system.toolsAdded?.[0].constrainedSampling && system.toolsAdded[0].constrainedSampling.type, "grammar");
     for (const request of requests.slice(1)) {
@@ -313,10 +318,19 @@ test("tool mode keeps the system and tools stable across a threshold and a model
     assert.equal(answerText(requests[3]), "short evidence");
     assert.match(userText(requests[3]), /initial request/);
     assert.match(userText(requests[3]), /<context_summary_message role="summary">\nremaining work\n<\/context_summary_message>/);
-    const applied = requests[3].messages.find((m) => m.role === "toolResult" && m.toolCallId === "apply");
+    const followUp = requests[3].messages;
+    const call = followUp.findIndex((m) =>
+      m.role === "assistant" && m.content.some((block) => block.type === "toolCall" && block.id === "apply"));
+    assert.ok(call >= 0);
+    const [applied, other, summary] = followUp.slice(call + 1);
     assert.ok(applied?.role === "toolResult");
+    assert.equal(applied.toolCallId, "apply");
     assert.equal(applied.isError, false);
     assert.match(contentText(applied.content), /Context partially reconstructed.*Skipped invalid targets/s);
+    assert.ok(other?.role === "toolResult");
+    assert.equal(other.toolCallId, "same-batch");
+    assert.ok(summary?.role === "user");
+    assert.match(contentText(summary.content), /remaining work/);
     const stale = requests[4].messages.find((m) => m.role === "toolResult" && m.toolCallId === "reuse");
     assert.ok(stale?.role === "toolResult");
     assert.match(contentText(stale.content), /No active compaction hint/);
