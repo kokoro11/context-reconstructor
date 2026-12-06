@@ -52,7 +52,9 @@ The trigger sets the context size above which reconstruction is requested:
 
 `protectedMessages` marks matching history as `[protected]` in manual, automatic, and tool-driven reconstruction. Use `USER` for user messages, `ASSISTANT` for assistant text, `SUMMARY` for summaries, and `TOOL:<name>` for both calls and results of an exact tool name. The default list is empty; Pi's system entries remain protected.
 
-With `toolMode: true`, Pi offers the `reconstruct` tool with its instructions in the system prompt. `/reconstruct` and the threshold reminder send the compaction hint in the current conversation and show it in an expandable chat card. The model submits an Edit-Script directly against that hint. It can also request an index to reconstruct on its own. With `toolMode: false` (the default), `/reconstruct` and the automatic trigger start a separate planning request.
+With `toolMode: true`, Pi offers the `reconstruct` tool with its instructions in the system prompt. At the threshold, the model receives a compaction hint and can apply an Edit-Script before continuing its task. It can also request an index to reconstruct on its own. With `toolMode: false` (the default), the automatic trigger uses a separate planning request.
+
+In either mode, `/reconstruct` plans and applies edits while Pi is idle without starting an assistant turn. In tool mode the planning request reuses the conversation's system and tools and shows the hint in an expandable chat card.
 
 ## How edits work
 

@@ -1,6 +1,6 @@
 /** Ask the current Pi model for an Edit-Script in an isolated request. */
 
-import { normalizeContext, uuidv7, type AssistantMessage, type TranscriptContext } from "@earendil-works/pi-ai";
+import { getCurrentSystemMessage, normalizeContext, uuidv7, type AssistantMessage, type Message, type TranscriptContext } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { COMPACTION_HINT, CORRECTION_GUIDE, editGuide, MAX_PREVIEW_BYTES } from "./guidance.ts";
 import { rowHead, rowTokens, type Row } from "./history.ts";
@@ -18,7 +18,9 @@ export const MAX_PLAN_ATTEMPTS = 3;
 
 type PlanResponse = { response: AssistantMessage; script: string } | (PlanRejection & { response?: AssistantMessage });
 type PlannerModel = NonNullable<ExtensionContext["model"]>;
-type OnRequest = (request: TranscriptContext) => void;
+type OnRequest = (request: TranscriptContext, input: string) => void;
+type RequestOptions = { base?: readonly Message[]; onRequest?: OnRequest };
+type PromptOptions = Pick<RequestOptions, "base"> & { retryReason?: string; summaryGuide?: string };
 
 function outputBudget(model: PlannerModel): number {
   return Math.min(4096, model.maxTokens, Math.floor(model.contextWindow / 4));
@@ -63,12 +65,21 @@ export function buildPlanPrompt(
   model: PlannerModel,
   rows: readonly Row[],
   instructions: string,
-  { retryReason, summaryGuide }: { retryReason?: string; summaryGuide?: string } = {},
+  { retryReason, summaryGuide, base }: PromptOptions = {},
 ): { guide: string; input: string; maxTokens: number } | undefined {
   const maxTokens = outputBudget(model);
   if (maxTokens < 1) return undefined;
   const retry = retryReason ? `Previous attempt rejected: ${retryReason}\nWrite a new Edit-Script from scratch using the index below.\n\n` : "";
   const focus = instructions ? `User focus: ${JSON.stringify(instructions)}\n\n` : "";
+  if (base) {
+    // A resumed session may not have recorded the tool guide yet. Supply it in
+    // the planning input in that case, leaving the saved system and tools intact.
+    const needsGuide = !getCurrentSystemMessage(base)?.sections?.[RECONSTRUCT_TOOL];
+    const extra = [retry.trimEnd(), focus.trimEnd(), needsGuide ? editGuide(summaryGuide) : ""].filter(Boolean).join("\n\n");
+    const suffix = extra ? `\n\n${extra}` : "";
+    const hint = compressionHint(rows, inputBudget(model, maxTokens, "") - COMPACTION_HINT.length - suffix.length);
+    return hint === undefined ? undefined : { guide: "", input: COMPACTION_HINT + hint + suffix, maxTokens };
+  }
   const prefix = `${retry}${focus}${COMPACTION_HINT}`;
   const guide = editGuide(summaryGuide);
   const hint = compressionHint(rows, inputBudget(model, maxTokens, guide) - prefix.length);
@@ -81,36 +92,36 @@ export function requestScript(
   rows: readonly Row[],
   signal: AbortSignal,
   instructions: string,
-  { onRequest, retryReason, summaryGuide }: { onRequest?: OnRequest; retryReason?: string; summaryGuide?: string } = {},
+  options: PromptOptions & RequestOptions = {},
 ): Promise<PlanResponse> {
-  const prompt = buildPlanPrompt(model, rows, instructions, { retryReason, summaryGuide });
+  const prompt = buildPlanPrompt(model, rows, instructions, options);
   if (!prompt) throw new Error("The history index exceeds the model's context window.");
-  return submitScript(ctx, model, signal, prompt.guide, prompt.input, prompt.maxTokens, onRequest);
+  return submitScript(ctx, model, signal, prompt.guide, prompt.input, prompt.maxTokens, options);
 }
 
 export function requestCorrection(
   ctx: ExtensionContext, model: PlannerModel, signal: AbortSignal, reason: string, script: string,
-  onRequest?: OnRequest,
+  options: RequestOptions = {},
 ): Promise<PlanResponse> | undefined {
   const maxTokens = outputBudget(model);
-  const input = `Validation error: ${reason}\n\nPrevious edit plan:\n${script}`;
-  if (maxTokens < 1 || input.length > inputBudget(model, maxTokens, CORRECTION_GUIDE)) {
+  const correction = `Validation error: ${reason}\n\nPrevious edit plan:\n${script}`;
+  const guide = options.base ? "" : CORRECTION_GUIDE;
+  const input = guide ? correction : `${CORRECTION_GUIDE}\n\n${correction}`;
+  if (maxTokens < 1 || input.length > inputBudget(model, maxTokens, guide)) {
     return undefined;
   }
-  return submitScript(ctx, model, signal, CORRECTION_GUIDE, input, maxTokens, onRequest);
+  return submitScript(ctx, model, signal, guide, input, maxTokens, options);
 }
 
 async function submitScript(
   ctx: ExtensionContext, model: PlannerModel, signal: AbortSignal, systemPrompt: string, input: string, maxTokens: number,
-  onRequest?: OnRequest,
+  { base, onRequest }: RequestOptions,
 ): Promise<PlanResponse> {
   signal.throwIfAborted();
-  const request = normalizeContext({
-    systemPrompt,
-    messages: [{ role: "user", content: input, timestamp: Date.now() }],
-    tools: [TOOL],
-  });
-  onRequest?.(request);
+  const prompt = { role: "user" as const, content: input, timestamp: Date.now() };
+  const request = normalizeContext(base ? { messages: [...base, prompt] }
+    : { systemPrompt, messages: [prompt], tools: [TOOL] });
+  onRequest?.(request, input);
   let response: AssistantMessage;
   try {
     response = await ctx.modelRegistry.streamSimple(

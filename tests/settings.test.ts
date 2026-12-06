@@ -205,7 +205,7 @@ test("manual reconstruction protects configured roles and both entries for the n
   }
 });
 
-test("manual reconstruction sends and displays the compaction hint before the model calls the tool", async () => {
+test("manual tool-mode reconstruction shows the hint without starting an assistant turn", async () => {
   const { session, faux, manager, errors, renderEntry } = await fixture(false, undefined, {
     "context-reconstructor": {
       trigger: { type: "context-tokens", value: 2000 }, noMidRunTrigger: false, toolMode: true,
@@ -221,13 +221,16 @@ test("manual reconstruction sends and displays the compaction hint before the mo
           input: 'start #2\ntruncate #2 "Keep the decisions."',
         }, { id: "apply-manual" }));
       },
-      (context) => { requests.push(context); return fauxAssistantMessage("Context reviewed."); },
       (context) => { requests.push(context); return fauxAssistantMessage("Continuing."); },
     ]);
     await session.prompt("Initial request.");
+    const before = manager.buildSessionProjection().messages;
     await session.prompt("/reconstruct keep the decisions");
     await session.waitForIdle();
 
+    assert.deepEqual(manager.buildSessionProjection().messages, before);
+    assert.equal(requests.length, 2);
+    assert.equal(faux.getPendingResponseCount(), 1);
     assert.equal(answerText(requests[1]), LONG_ANSWER);
     assert.deepEqual(getCurrentSystemMessage(requests[1].messages), getCurrentSystemMessage(requests[0].messages));
     const reminder = requests[1].messages.at(-1);
@@ -243,14 +246,43 @@ test("manual reconstruction sends and displays the compaction hint before the mo
     assert.ok(card);
     assert.doesNotMatch(card, /\[SYSTEM\]|\[TOOLS\]/);
     assert.ok(card.endsWith(hint));
-    const result = requests[2].messages.find((message) => message.role === "toolResult" && message.toolCallId === "apply-manual");
-    assert.ok(result?.role === "toolResult");
-    assert.equal(result.isError, false);
-    assert.equal(answerText(requests[2]), "Keep the decisions.");
     await session.prompt("Continue.");
-    for (const request of requests.slice(2)) {
-      assert.doesNotMatch(userText(request), /Compaction Hint:|keep the decisions/);
-    }
+    assert.equal(answerText(requests[2]), "Keep the decisions.");
+    assert.equal(userText(requests[2]), "Initial request.\nContinue.");
+    assert.deepEqual(getCurrentSystemMessage(requests[2].messages), getCurrentSystemMessage(requests[0].messages));
+    assert.equal(faux.getPendingResponseCount(), 0);
+    assert.deepEqual(errors, []);
+  } finally {
+    session.dispose();
+  }
+});
+
+test("tool mode resumes the active run after reconstructing between tool turns", async () => {
+  const { session, faux, errors } = await fixture(false, undefined, {
+    "context-reconstructor": {
+      trigger: { type: "context-tokens", value: 2000 }, noMidRunTrigger: false, toolMode: true,
+    },
+  });
+  try {
+    faux.setResponses([
+      fauxAssistantMessage([fauxThinking(LONG_ANSWER), fauxToolCall("lookup", {}, { id: "lookup" })]),
+      (context) => {
+        const hint = contentText(context.messages.at(-1)!.content);
+        assert.ok(hint.startsWith(COMPACTION_START));
+        assert.match(hint, /^#2 THINK /m);
+        assert.ok(context.messages.some((message) => message.role === "toolResult" && message.toolCallId === "lookup"));
+        return fauxAssistantMessage(fauxToolCall("reconstruct", { input: "start #2\ndrop #2" }, { id: "reconstructed" }));
+      },
+      (context) => {
+        assert.equal(userText(context), "Look it up.");
+        assert.ok(context.messages.some((message) =>
+          message.role === "toolResult" && message.toolCallId === "reconstructed" && !message.isError));
+        assert.ok(!context.messages.some((message) =>
+          message.role === "assistant" && message.content.some((block) => block.type === "thinking")));
+        return fauxAssistantMessage("Finished the lookup.");
+      },
+    ]);
+    await session.prompt("Look it up.");
     assert.equal(faux.getPendingResponseCount(), 0);
     assert.deepEqual(errors, []);
   } finally {
