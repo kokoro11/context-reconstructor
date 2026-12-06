@@ -152,7 +152,7 @@ test("never disables automatic runs while manual planning uses the custom guide 
 });
 
 test("manual reconstruction protects configured roles and both entries for the named tool", async () => {
-  const { session, faux, chat, errors } = await fixture(false, undefined, {
+  const { session, faux, chat, manager, errors, renderEntry } = await fixture(false, undefined, {
     "context-reconstructor": { protectedMessages: ["USER", "ASSISTANT", "SUMMARY", "TOOL:lookup"] },
   });
   try {
@@ -176,8 +176,10 @@ test("manual reconstruction protects configured roles and both entries for the n
     ]);
     await session.prompt("Keep the request.");
     await session.prompt("/reconstruct");
+    assert.match(renderEntry(manager.getLeafEntry()!, true, 2048) ?? "",
+      /0 entries dropped, 0 entries truncated; 8 entries kept, 1 summary written; \+\d+ tokens, -[\d.]+% compressed/);
     await session.prompt("/reconstruct");
-    assert.match(chat.at(-1) ?? "", /Context reconstructed: 3 entries edited\./);
+    assert.match(chat.at(-1) ?? "", /Context reconstructed: 3 entries dropped, 0 entries truncated; 6 entries kept, 0 summaries written/);
     await session.prompt("Continue.");
     assert.equal(userText(outgoing),
       'Keep the request.\n<context_summary_message role="summary">\nKeep the summary.\n</context_summary_message>\nContinue.');
@@ -379,7 +381,7 @@ test("tool mode reports progress and outcomes without tool previews or changes t
     assert.equal(manager.getBranch().filter((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE).length, 1);
     assert.ok(chat.some((card) => /Context threshold reached/.test(card)));
     assert.ok(chat.some((card) => /Attempt 1\/3: Line 2:.*drop/i.test(card)));
-    assert.ok(chat.some((card) => /Context partially reconstructed/.test(card)));
+    assert.ok(chat.some((card) => /Context partially reconstructed: 0 entries dropped, 1 entry truncated; 3 entries kept, 1 summary/.test(card)));
     assert.ok(chat.some((card) => /Reconstruction failed: No active compaction hint/.test(card)));
     assert.deepEqual(errors, []);
   } finally {

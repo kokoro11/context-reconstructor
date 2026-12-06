@@ -1,7 +1,7 @@
 /** Wire branch-local reconstruction into Pi's request, command, and session lifecycle. */
 
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import { getCurrentSystemMessage, type TranscriptContext } from "@earendil-works/pi-ai";
+import type { TranscriptContext } from "@earendil-works/pi-ai";
 import {
   calculateContextTokens,
   convertToLlm,
@@ -11,7 +11,8 @@ import {
   type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { COMPACTION_HINT, editGuide } from "./guidance.ts";
-import { hiddenReasoningSavings, indexHistory, isToolReminder, protectHistory, readRecord, RECORD_TYPE, renderHistory, type RecordData, type Row } from "./history.ts";
+import { indexHistory, isToolReminder, protectHistory, readRecord, RECORD_TYPE, renderHistory, type RecordData, type Row } from "./history.ts";
+import { contextTokens } from "./metrics.ts";
 import { resolvePlan } from "./plan.ts";
 import { MAX_PLAN_ATTEMPTS, requestCorrection, requestScript } from "./planner.ts";
 import { registerHintPreview } from "./preview.ts";
@@ -31,22 +32,6 @@ function historyTip(manager: ExtensionContext["sessionManager"]): string | undef
     entry = entry.parentId ? manager.getEntry(entry.parentId) : undefined;
   }
   return entry?.id;
-}
-
-function contextTokens(messages: AgentMessage[]): number {
-  const system = getCurrentSystemMessage(messages);
-  let tokens = system ? estimateTokens(system) : 0;
-  for (const message of messages) {
-    if (message.role !== "system" && !isToolReminder(message)) tokens += estimateTokens(message);
-  }
-  return tokens;
-}
-
-function reducesContext(rows: readonly Row[], record: RecordData, limit: number): boolean {
-  const changes = new Map(record.edits);
-  const detached = record.detached ? new Set(record.detached) : undefined;
-  const projected = contextTokens(renderHistory(rows, { changes, summary: record.summary, detached }));
-  return projected < limit + hiddenReasoningSavings(rows, changes);
 }
 
 function recentUsage(messages: AgentMessage[], model: ExtensionContext["model"], after: number): number {
@@ -125,7 +110,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     editTime = lastEdit ? Date.parse(lastEdit.timestamp) : undefined;
   }
 
-  async function reconstruct(rows: Row[], ctx: ExtensionContext, instructions: string, limit?: number): Promise<Reconstruction> {
+  async function reconstruct(rows: Row[], ctx: ExtensionContext, instructions: string, originalEstimate?: number): Promise<Reconstruction> {
     if (active) return { status: "unchanged", reason: "Reconstruction is already running." };
     if (!ctx.model) return { status: "unchanged", reason: "Select a model before reconstructing." };
     protectHistory(rows, settings.protectedMessages);
@@ -167,11 +152,11 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
           pi.appendUsage({ kind: RECORD_TYPE, model: response.model, provider: response.provider, usage: response.usage });
         }
         const script = "script" in plan ? plan.script : undefined;
-        const resolved = "script" in plan ? resolvePlan(plan.script, rows) : plan;
+        const resolved = "script" in plan ? resolvePlan(plan.script, rows, originalEstimate) : plan;
         let rejection: PlanRejection;
         if ("record" in resolved) {
           const { record } = resolved;
-          if (limit === undefined || reducesContext(rows, record, limit)) {
+          if (originalEstimate === undefined || record.stats.tokensAfter < record.stats.tokensBefore) {
             save(record, script);
             return { status: "applied" };
           }

@@ -4,7 +4,7 @@ import { stripVTControlCharacters } from "node:util";
 import { contentText, getSystemMessageText, type AssistantMessage, type TranscriptContext } from "@earendil-works/pi-ai";
 import type { EntryRenderOptions, ExtensionAPI, Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
 import { Box, Spacer, Text } from "@earendil-works/pi-tui";
-import { readRecord, RECORD_TYPE } from "./history.ts";
+import { readRecord, RECORD_TYPE, type RecordData } from "./history.ts";
 
 export const NOTICE_TYPE = "context-reconstructor:notice";
 type Tone = "info" | "warning" | "error";
@@ -73,6 +73,27 @@ export function replyDetail(response: AssistantMessage): CardDetail | undefined 
   return sections.length ? { kind: "reply", text: sections.join("\n\n") } : undefined;
 }
 
+function entryCount(count: number): string {
+  return `${count} ${count === 1 ? "entry" : "entries"}`;
+}
+
+function reconstructionStats({ edits, summary, stats }: RecordData): string {
+  let dropped = 0;
+  let summaries = summary ? 1 : 0;
+  for (const [, edit] of edits) {
+    if (edit === null) dropped++;
+    else if (edit.summary) summaries++;
+  }
+  const changes = `${entryCount(dropped)} dropped, ${entryCount(edits.length - dropped)} truncated`;
+  const written = `${summaries} ${summaries === 1 ? "summary" : "summaries"} written`;
+  if (!stats) return `${changes}; ${written}`;
+
+  const { kept, tokensBefore, tokensAfter } = stats;
+  const delta = tokensAfter - tokensBefore;
+  const percent = tokensBefore ? Math.round(-delta / tokensBefore * 1000) / 10 : 0;
+  return `${changes}; ${entryCount(kept)} kept, ${written}; ${delta > 0 ? "+" : ""}${delta} tokens, ${percent}% compressed`;
+}
+
 export function registerTranscript(pi: ExtensionAPI) {
   pi.registerEntryRenderer<Notice>(NOTICE_TYPE, (entry, options, theme) => {
     const notice = entry.data;
@@ -84,19 +105,11 @@ export function registerTranscript(pi: ExtensionAPI) {
   pi.registerEntryRenderer(RECORD_TYPE, (entry, options, theme) => {
     const record = readRecord(entry.data);
     if (!record) return undefined;
-    const count = record.edits.length;
-    let summaries = record.summary ? 1 : 0;
-    for (const [, edit] of record.edits) {
-      if (edit?.summary) summaries++;
-    }
-    const parts: string[] = [];
-    if (count) parts.push(`${count} ${count === 1 ? "entry" : "entries"} edited`);
-    if (summaries) parts.push(`${summaries} ${summaries === 1 ? "summary" : "summaries"} written`);
     const detail: CardDetail | undefined = typeof record.script === "string"
       ? { kind: "script", text: record.script }
       : record.summary ? { kind: "summary", text: record.summary } : undefined;
     const status = record.warning ? "Context partially reconstructed" : "Context reconstructed";
-    return card(options, theme, `${status}: ${parts.join(", ")}.`, "customMessageText", detail, record.warning);
+    return card(options, theme, `${status}: ${reconstructionStats(record)}.`, "customMessageText", detail, record.warning);
   });
 
   const notice = (text: string, tone: Tone = "info", detail?: CardDetail): void => {

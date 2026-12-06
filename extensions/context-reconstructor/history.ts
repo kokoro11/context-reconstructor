@@ -12,6 +12,12 @@ type ThinkingBlock = Extract<AssistantBlock, { type: "thinking" }>;
 type Role = "SYSTEM" | "USER" | "ASSISTANT" | "THINK" | "TOOLCALL" | "TOOLRESULT" | "SUMMARY" | "BASH" | "CUSTOM";
 export type Edit = { text: string; summary?: true } | null;
 
+export interface ReconstructionStats {
+  kept: number;
+  tokensBefore: number;
+  tokensAfter: number;
+}
+
 export interface RecordData {
   version: 1;
   edits: [key: string, edit: Edit][];
@@ -22,6 +28,8 @@ export interface RecordData {
   detached?: string[];
   /** Explains skipped instructions when the rest of the plan applies. */
   warning?: string;
+  /** Snapshot shown in the result card, independent of later edits. */
+  stats?: ReconstructionStats;
 }
 
 export interface Row {
@@ -228,19 +236,7 @@ export function rowTokens(row: Row): number {
   return estimateTokens(row.message);
 }
 
-export function hiddenReasoningSavings(rows: readonly Row[], changes: ReadonlyMap<string, Edit>): number {
-  // Pi's text-based estimate already counts readable thinking, but omits the
-  // remaining reasoning tokens reported by the provider.
-  let tokens = 0;
-  for (const { key, role, block, reasoningTokens } of rows) {
-    if (role === "THINK" && block?.type === "thinking" && reasoningTokens !== undefined && changes.has(key)) {
-      tokens += Math.max(0, reasoningTokens - Math.ceil(block.thinking.length / 4));
-    }
-  }
-  return tokens;
-}
-
-interface RenderOptions {
+export interface RenderOptions {
   changes?: ReadonlyMap<string, Edit>;
   summary?: string;
   detached?: ReadonlySet<string>;

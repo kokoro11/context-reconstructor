@@ -1,6 +1,7 @@
 /** Resolve script instructions into sparse edits, keeping tool exchanges replayable. */
 
-import { rowHead, rowTokens, type Edit, type RecordData, type Row } from "./history.ts";
+import { rowHead, rowTokens, type Edit, type ReconstructionStats, type RecordData, type Row } from "./history.ts";
+import { measureReconstruction } from "./metrics.ts";
 import { utf8Prefix } from "./prefix.ts";
 import { parseScript, type PlanRejection } from "./script.ts";
 import { planToolHistory } from "./tool-history.ts";
@@ -21,8 +22,8 @@ function stub(row: Row, bytes: number): string {
 }
 
 export function resolvePlan(
-  source: string, rows: readonly Row[],
-): { record: RecordData } | PlanRejection {
+  source: string, rows: readonly Row[], originalEstimate?: number,
+): { record: RecordData & { stats: ReconstructionStats } } | PlanRejection {
   const parsed = parseScript(source, rows);
   if ("reason" in parsed) return parsed;
   const { start, instructions, dropThinkLimit, summary, skipped } = parsed;
@@ -65,7 +66,9 @@ export function resolvePlan(
   if (edits.size || summary) {
     const toolHistory = edits.size ? planToolHistory(rows, edits, start) : {};
     if ("reason" in toolHistory) return toolHistory;
-    return { record: { version: 1, edits: [...edits], summary, detached: toolHistory.detached, warning: skipped } };
+    const { detached } = toolHistory;
+    const stats = measureReconstruction(rows, { changes: edits, summary, detached: detached && new Set(detached) }, originalEstimate);
+    return { record: { version: 1, edits: [...edits], summary, detached, warning: skipped, stats } };
   }
   if (skipped) return { reason: skipped, retry: "rewrite" };
   return { reason: "The model chose to keep all entries." };

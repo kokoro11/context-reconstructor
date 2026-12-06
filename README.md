@@ -14,7 +14,7 @@ Run `/reconstruct` to edit the current context or `/reconstruct keep the test fa
 
 Run `/reconstruct-ctx` in Pi's terminal to preview the current branch's compaction hint as dim text in the conversation. Pi does not save the preview to the session or send it to the model.
 
-Progress and results appear as `[reconstruct]` cards in the Pi conversation. Use Pi's expand key (`Ctrl+O` by default) to see a planning request, an edit plan, or a rejected reply with its tool arguments. Failed attempts are retried up to three attempts total. If all three fail, the context stays unchanged. Edits take effect on your next model request.
+Progress and results appear as `[reconstruct]` cards in the Pi conversation. Results show edit and summary counts, the estimated token change, and the compression percentage. Use Pi's expand key (`Ctrl+O` by default) to see a planning request, an edit plan, or a rejected reply with its tool arguments. Failed attempts are retried up to three attempts total. If all three fail, the context stays unchanged. Edits take effect on your next model request.
 
 While the extension is loaded, use `/reconstruct` in place of `/compact`. If a provider rejects an over-limit request, reconstruct and retry the prompt.
 

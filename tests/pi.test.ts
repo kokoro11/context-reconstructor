@@ -3,9 +3,9 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { test } from "node:test";
-import type { TranscriptContext } from "@earendil-works/pi-ai";
+import { getCurrentSystemMessage, type TranscriptContext } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { estimateTokens, SessionManager } from "@earendil-works/pi-coding-agent";
 import { RECORD_TYPE } from "../extensions/context-reconstructor/history.ts";
 import { answerText, fixture, LONG_ANSWER, userText } from "./fixture.ts";
 
@@ -67,7 +67,7 @@ test("automatic reconstruction replaces a rejected draft before sending the edit
     assert.equal(requests[3].messages.some((m) => m.role === "assistant" && m.stopReason === "toolUse"), false);
     assert.equal(manager.getBranch().some((entry) => entry.type === "compaction"), false);
     assert.ok(chat.some((line) => /asking for a new plan/i.test(line)));
-    assert.match(chat.at(-1) ?? "", /\[reconstruct\].*1 entry edited/);
+    assert.match(chat.at(-1) ?? "", /\[reconstruct\].*0 entries dropped, 1 entry truncated; 2 entries kept, 1 summary written/);
     assert.deepEqual(errors, []);
   } finally {
     session.dispose();
@@ -123,6 +123,7 @@ test("manual edits survive restart, reindex summaries, and stay on the branch th
   try {
     const savedCard = manager.getBranch().find((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE)!;
     assert.doesNotMatch(renderEntry(savedCard) ?? "", /first summary/);
+    assert.match(renderEntry(savedCard, true, 2048) ?? "", /-\d+ tokens, [\d.]+% compressed/);
     const expanded = renderEntry(savedCard, true) ?? "";
     assert.ok(expanded.includes('start #2\ntruncate #2 "manual evidence"\nsummary>\nfirst summary'));
     const requests: TranscriptContext[] = [];
@@ -165,11 +166,14 @@ test("manual progress shows the complete model request and the result directly s
       (context) => { outgoing = context; return fauxAssistantMessage("continued"); },
     ]);
     await session.prompt("initial request");
+    const system = getCurrentSystemMessage(manager.buildSessionProjection().messages);
+    assert.ok(system);
+    const originalTokens = estimateTokens(system) + 4 + 7; // User and assistant text.
     await session.prompt("/reconstruct keep the evidence");
     assert.match(chatDuringPlanning ?? "", /\[reconstruct\].*ctrl\+o.*request/);
-    assert.match(chat.at(-1) ?? "", /\[reconstruct\].*1 entry edited/);
-    assert.match(renderEntry(manager.getLeafEntry()!, true) ?? "",
-      /^\[reconstruct\] Context reconstructed: 1 entry edited\.\n\nstart #2\ntruncate #2 "short evidence"$/);
+    assert.equal(renderEntry(manager.getLeafEntry()!, true, 2048),
+      '[reconstruct] Context reconstructed: 0 entries dropped, 1 entry truncated; 2 entries kept, 0 summaries written; ' +
+      `-3 tokens, ${Number((300 / originalTokens).toFixed(1))}% compressed.\n\nstart #2\ntruncate #2 "short evidence"`);
     await session.prompt("continue");
     assert.equal(answerText(outgoing), "short evidence");
     assert.equal(userText(outgoing), "initial request\ncontinue");
@@ -227,7 +231,7 @@ test("dropping a tool call preserves the unlisted result as history", async () =
     await session.prompt("/reconstruct");
     const outcome = chat.at(-1) ?? "";
     await session.prompt("Continue.");
-    assert.match(outcome, /Context reconstructed: 5 entries edited, 1 summary written/i);
+    assert.match(outcome, /Context reconstructed: 5 entries dropped, 0 entries truncated; 3 entries kept, 1 summary written/);
     assert.doesNotMatch(userText(outgoing), /Check the record\./);
     assert.doesNotMatch(userText(outgoing), /Temporary note/);
     assert.match(userText(outgoing), /\[Tool result: lookup\]\n.+/);
@@ -293,7 +297,7 @@ test("shows invalid tool arguments in chat and can apply a plan on the third att
     assert.match(expanded, /Here is the draft\./);
     assert.match(expanded, /reconstruct/);
     assert.ok(expanded.includes(malformed.argumentsError));
-    assert.match(chat.at(-1) ?? "", /1 entry edited/);
+    assert.match(chat.at(-1) ?? "", /1 entry truncated/);
     await session.prompt("continue");
     assert.equal(answerText(outgoing), "usable evidence");
   } finally {
@@ -396,7 +400,7 @@ test("automatic reconstruction sends a summary in place of opaque THINK", async 
     assert.equal(answerText(outgoing), "Answer to preserve.");
     assert.equal(outgoing.messages.some((message) =>
       message.role === "assistant" && message.content.some((block) => block.type === "thinking")), false);
-    assert.match(chat.at(-1) ?? "", /1 summary written/);
+    assert.match(chat.at(-1) ?? "", /1 summary written; -1976 tokens/);
     assert.deepEqual(errors, []);
   } finally {
     session.dispose();
@@ -424,7 +428,7 @@ test("requests one format correction before applying a plan without a start line
     await session.prompt("completed request");
     await session.prompt("/reconstruct");
     assert.ok(chat.some((line) => /asking for a corrected plan/i.test(line)));
-    assert.match(chat.at(-1) ?? "", /2 entries edited/);
+    assert.match(chat.at(-1) ?? "", /2 entries dropped/);
     await session.prompt("continue");
     assert.deepEqual(requests[1].messages[0], requests[0].messages[0]);
     assert.equal(answerText(requests[1]), "");
