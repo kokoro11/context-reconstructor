@@ -12,10 +12,12 @@ import {
 import { registerEditorProgress } from "./editor-progress.ts";
 import { indexHistory, protectHistory, readRecord, RECORD_TYPE, renderHistory, type Row } from "./history.ts";
 import { contextTokens } from "./metrics.ts";
+import { createNativeRequest } from "./native-request.ts";
 import { resolvePlan } from "./plan.ts";
 import { MAX_PLAN_ATTEMPTS, PLAN_WINDOW_ERROR, preparePlan, requestScript, type PreviousAttempt } from "./planner.ts";
 import { registerHintPreview } from "./preview.ts";
 import { startReconstruction } from "./progress.ts";
+import { providerMessages, type PlannerModel } from "./request-context.ts";
 import type { PlanRejection } from "./script.ts";
 import { DEFAULT_SETTINGS, readSettings, threshold } from "./settings.ts";
 import { NOTICE_TYPE, registerTranscript, replyDetail, requestDetail, type CardDetail, type ReconstructionOutcome } from "./transcript.ts";
@@ -51,6 +53,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
   const transcript = registerTranscript(pi);
   registerEditorProgress(pi);
   registerTreeCheckpoints(pi);
+  const nativeRequest = createNativeRequest(pi);
   const { notice } = transcript;
   let editTime: number | undefined;
   let active: ReturnType<typeof startReconstruction> | undefined;
@@ -100,10 +103,21 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
 
   function restore(ctx: ExtensionContext): void {
     clearRun();
+    nativeRequest.clear();
     const lastEdit = ctx.sessionManager.getBranch().findLast((entry) =>
       entry.type === "custom" && entry.customType === RECORD_TYPE && readRecord(entry.data) !== undefined,
     );
     editTime = lastEdit ? Date.parse(lastEdit.timestamp) : undefined;
+  }
+
+  function planning(rows: Row[], ctx: ExtensionContext, model: PlannerModel, instructions: string) {
+    const requestSettings = SettingsManager.inMemory(pi.getSettings());
+    const blockImages = requestSettings.getBlockImages();
+    const messages = providerMessages(renderHistory(rows), blockImages);
+    const { prefixMode, summaryGuide } = settings;
+    const native = prefixMode ? nativeRequest.forPlanning(ctx, model, messages, blockImages) : { model, messages };
+    const source = { ...native, prefixMode };
+    return { source, requestSettings, buildPrompt: preparePlan(source, rows, instructions, summaryGuide) };
   }
 
   async function reconstruct(rows: Row[], ctx: ExtensionContext, instructions: string, originalEstimate?: number): Promise<Reconstruction> {
@@ -120,20 +134,17 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     const { controller } = run;
     const signal = ctx.signal ? AbortSignal.any([ctx.signal, controller.signal]) : controller.signal;
     try {
-      const requestSettings = SettingsManager.inMemory(pi.getSettings());
-      const buildPrompt = preparePlan(model, rows, instructions, {
-        summaryGuide: settings.summaryGuide, blockImages: requestSettings.getBlockImages(),
-      });
+      const { source, requestSettings, buildPrompt } = planning(rows, ctx, model, instructions);
       let previous: PreviousAttempt | undefined;
       for (let attempt = 1; ; attempt++) {
         const prompt = buildPrompt(previous);
         if (!prompt) return { status: "failed", reason: PLAN_WINDOW_ERROR };
-        const plan = await requestScript(ctx, model, signal, prompt, {
+        const plan = await requestScript(ctx, source, signal, prompt, {
           settings: requestSettings,
-          onRequest(guide, input, conversationLength) {
+          onRequest(prompt) {
             const label = previous ? "Asking for a new plan" : "Asking the model for an edit plan";
             const headline = `${label} (attempt ${attempt}/${MAX_PLAN_ATTEMPTS})…`;
-            notice(headline, "info", requestDetail(guide, input, conversationLength));
+            notice(headline, "info", requestDetail(prompt));
           },
         });
         signal.throwIfAborted();
@@ -186,6 +197,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
   pi.on("session_start", (_event, ctx) => {
     restore(ctx);
     settings = readSettings(pi, (message) => notice(message, "warning"));
+    if (settings.prefixMode) nativeRequest.start(ctx);
     if (settings.noMidRunTrigger && settings.trigger.type !== "never") {
       pi.on("agent_before_settle", afterAssistant);
     }
@@ -217,6 +229,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
   pi.on("session_shutdown", () => {
     shuttingDown = true;
     clearRun();
+    nativeRequest.stop();
   });
 
   // Pi's built-in compaction rewrites the transcript head even with a custom
@@ -239,14 +252,14 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
       transcript.finish(result);
     },
   });
-  registerHintPreview(pi, () => settings);
+  registerHintPreview(pi, () => settings.protectedMessages,
+    (rows, ctx, model, args) => planning(rows, ctx, model, args).buildPrompt());
 
-  pi.on("context_with_system", async (event, ctx) => {
+  async function projectRequest(from: AgentMessage[], ctx: ExtensionContext): Promise<AgentMessage[] | undefined> {
     // A submitted user prompt permits one check. Tool turns and retries still
     // get the edited history, but never rearm the check.
     const mayTrigger = !settings.noMidRunTrigger || atUserStart;
     atUserStart = false;
-    const from = event.messages;
     const trigger = mayTrigger ? threshold(settings.trigger, pi, ctx.model) : Infinity;
     const hasEdits = editTime !== undefined;
     if (!hasEdits && (active || trigger === Infinity)) return;
@@ -259,13 +272,19 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     const messages = hasEdits ? renderHistory(rows) : undefined;
     const estimate = messages && trigger !== Infinity ? contextTokens(messages) : originalEstimate;
     if (Math.max(usage, estimate) > trigger && await tryAutomatic(rows, ctx, estimate)) {
-      const updated = indexHistory(ctx.sessionManager.buildSessionProjection(), event.messages);
+      const updated = indexHistory(ctx.sessionManager.buildSessionProjection(), from);
       if (updated) {
         const message = updated.findLast((row) => row.role !== "SYSTEM")?.key;
         if (message) lastAttempt = { message, model: ctx.model };
-        return { messages: renderHistory(updated) };
+        return renderHistory(updated);
       }
     }
+    return messages;
+  }
+
+  pi.on("context_with_system", async (event, ctx) => {
+    const messages = await projectRequest(event.messages, ctx);
+    if (settings.prefixMode) nativeRequest.expect(ctx, messages ?? event.messages);
     if (messages) return { messages };
   });
 }

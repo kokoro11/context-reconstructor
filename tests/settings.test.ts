@@ -117,7 +117,7 @@ for (const noMidRunTrigger of [undefined, false]) {
   });
 }
 
-test("never disables automatic runs while manual planning uses the custom guide without tools", async () => {
+test("never disables automatic runs while manual prefix planning uses the custom guide at the end", async () => {
   const summaryGuide = "Write only the decisions and the next command.";
   const { session, faux, errors } = await fixture(true, undefined, {
     "context-reconstructor": { trigger: { type: "never" }, summaryGuide },
@@ -138,10 +138,12 @@ test("never disables automatic runs while manual planning uses the custom guide 
     assert.equal(answerText(outgoing), LONG_ANSWER);
     await session.prompt("/reconstruct");
     const system = getSystemMessageText(getCurrentSystemMessage(planner.messages)!);
-    assert.ok(system.includes(summaryGuide));
-    assert.doesNotMatch(system, /For longer summaries/);
+    assert.equal(system, getSystemMessageText(getCurrentSystemMessage(outgoing.messages)!));
+    const hint = planner.messages.at(-1);
+    assert.ok(hint?.role === "user");
+    assert.ok(contentText(hint.content).includes(summaryGuide));
+    assert.doesNotMatch(contentText(hint.content), /For longer summaries/);
     assert.equal(session.extensionRunner.getToolDefinition("reconstruct"), undefined);
-    assert.equal(getCurrentSystemMessage(planner.messages)?.toolsAdded?.length ?? 0, 0);
     assert.deepEqual(errors, []);
   } finally {
     session.dispose();

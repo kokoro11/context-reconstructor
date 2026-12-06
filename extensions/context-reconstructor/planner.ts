@@ -1,14 +1,12 @@
 /** Ask the current Pi model for an Edit-Script in an isolated request. */
 
-import {
-  contentText, normalizeContext, retryAssistantCall, type AssistantMessage, type Message, type TextContent, type TranscriptContext,
-} from "@earendil-works/pi-ai";
-import { convertToLlm, type ExtensionContext, type SettingsManager } from "@earendil-works/pi-coding-agent";
+import { contentText, normalizeContext, retryAssistantCall, type AssistantMessage, type TranscriptContext } from "@earendil-works/pi-ai";
+import type { ExtensionContext, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { editGuide, MAX_PREVIEW_BYTES } from "./guidance.ts";
-import { renderHistory, rowHead, rowTokens, type Row } from "./history.ts";
+import { rowHead, rowTokens, type Row } from "./history.ts";
 import { contextTokens } from "./metrics.ts";
 import { utf8Prefix } from "./prefix.ts";
-import { planningOptions } from "./request-context.ts";
+import { planningOptions, type PlannerModel, type PlanningSource } from "./request-context.ts";
 import { extractTextScript, type PlanRejection } from "./script.ts";
 
 export const MAX_PLAN_ATTEMPTS = 3;
@@ -16,13 +14,14 @@ export const PLAN_WINDOW_ERROR = "The conversation and its edit index exceed the
 
 type PlanResponse = { response: AssistantMessage; script: string } |
   (PlanRejection & { response?: AssistantMessage; draft?: string; failed?: true });
-type PlannerModel = NonNullable<ExtensionContext["model"]>;
 type RequestOptions = {
   settings: SettingsManager;
-  onRequest: (guide: string, input: string, conversationLength: number) => void;
+  onRequest: (prompt: PlanPrompt) => void;
 };
 export type PreviousAttempt = { reason: string; draft?: string };
-type PlanPrompt = { request: TranscriptContext; guide: string; input: string; hint: string; maxTokens: number };
+export type PlanPrompt = {
+  request: TranscriptContext; guide?: string; input: string; hint: string; maxTokens: number; conversationLength: number;
+};
 
 function outputBudget(model: PlannerModel): number {
   return Math.min(4096, model.maxTokens, Math.floor(model.contextWindow / 4));
@@ -91,40 +90,19 @@ export function compressionHint(rows: readonly Row[], characterBudget: number): 
   return heads.join("\n");
 }
 
-const BLOCKED_IMAGE: TextContent = { type: "text", text: "Image reading is disabled." };
-
-function withoutImages(message: Message): Message {
-  if ((message.role !== "user" && message.role !== "toolResult") || typeof message.content === "string" ||
-      !message.content.some((block) => block.type === "image")) return message;
-  const content: TextContent[] = [];
-  for (const block of message.content) {
-    const text = block.type === "image" ? BLOCKED_IMAGE : block;
-    if (text.text !== BLOCKED_IMAGE.text || content.at(-1)?.text !== text.text) content.push(text);
-  }
-  return { ...message, content };
-}
-
-function planningConversation(rows: readonly Row[], blockImages: boolean | undefined): Message[] {
-  // The separate request does not go through Pi's SDK image filter.
-  const messages = convertToLlm(renderHistory(rows));
-  let kept = 0;
-  for (const message of messages) {
-    if (message.role !== "system") messages[kept++] = blockImages ? withoutImages(message) : message;
-  }
-  messages.length = kept;
-  return messages;
-}
-
 export function preparePlan(
-  model: PlannerModel, rows: readonly Row[], instructions: string,
-  { summaryGuide, blockImages }: { summaryGuide?: string; blockImages?: boolean },
+  { model, messages, prefixMode }: PlanningSource, rows: readonly Row[], instructions: string, summaryGuide?: string,
 ) {
-  const conversation = planningConversation(rows, blockImages);
+  const conversation = prefixMode ? messages : messages.filter((message) => message.role !== "system");
+  let conversationLength = 0;
+  for (const message of conversation) if (message.role !== "system") conversationLength++;
   const guide = editGuide(summaryGuide);
   const maxTokens = outputBudget(model);
   const focus = instructions ? `User focus: ${JSON.stringify(instructions)}\n\n` : "";
-  const prefix = `${focus}Compaction Hint:\n`;
-  const hintBudget = (model.contextWindow - maxTokens - contextTokens(conversation)) * 2 - guide.length - prefix.length - 512;
+  const instruction = prefixMode ? `Do not continue the conversation or call tools. Use the following instructions to plan a context reconstruction.\n\n${guide}\n\n` : "";
+  const prefix = `${instruction}${focus}Compaction Hint:\n`;
+  const systemPrompt = prefixMode ? undefined : guide;
+  const hintBudget = (model.contextWindow - maxTokens - contextTokens(conversation)) * 2 - (systemPrompt?.length ?? 0) - prefix.length - 512;
   return function buildPrompt(previous?: PreviousAttempt): PlanPrompt | undefined {
     if (maxTokens < 1) return;
     let suffix = "";
@@ -135,23 +113,24 @@ export function preparePlan(
     const hint = compressionHint(rows, hintBudget - suffix.length);
     if (hint === undefined) return;
     const input = prefix + hint + suffix;
-    const request = normalizeContext({ systemPrompt: guide, messages: conversation });
-    request.messages.push({ role: "user", content: input, timestamp: Date.now() });
-    return { request, guide, input, hint, maxTokens };
+    const user = { role: "user" as const, content: input, timestamp: Date.now() };
+    const request = normalizeContext({ systemPrompt, messages: [...conversation, user] });
+    return { request, guide: systemPrompt, input, hint, maxTokens, conversationLength };
   };
 }
 
 export async function requestScript(
-  ctx: ExtensionContext, model: PlannerModel, signal: AbortSignal, { request, guide, input, maxTokens }: PlanPrompt,
+  ctx: ExtensionContext, source: PlanningSource, signal: AbortSignal, prompt: PlanPrompt,
   { settings, onRequest }: RequestOptions,
 ): Promise<PlanResponse> {
   signal.throwIfAborted();
-  onRequest(guide, input, request.messages.length - 2);
-  const options = { ...planningOptions(ctx, settings, signal), maxTokens };
+  onRequest(prompt);
+  const { request, input, maxTokens } = prompt;
+  const options = planningOptions(ctx, settings, signal, source, input, maxTokens);
   let response: AssistantMessage;
   try {
     response = await retryAssistantCall(
-      () => ctx.modelRegistry.streamSimple(model, request, options).result(),
+      () => ctx.modelRegistry.streamSimple(source.model, request, options).result(),
       settings.getRetrySettings(), signal,
     );
   } catch (error) {

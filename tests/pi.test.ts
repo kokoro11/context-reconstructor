@@ -21,12 +21,9 @@ function hintText(context: TranscriptContext): string {
 
 function assertRequestCard(card: string | undefined, context: TranscriptContext) {
   assert.ok(card);
-  const [system] = context.messages;
-  assert.equal(system.role, "system");
-  assert.equal(typeof system.content, "string");
-  assert.equal(system.toolsAdded?.length ?? 0, 0);
+  const count = context.messages.slice(0, -1).filter((message) => message.role !== "system").length;
   assert.equal(card.slice(card.indexOf("\n") + 1).trimStart(),
-    `[SYSTEM]\n${system.content}\n\n[CONVERSATION]\n${context.messages.length - 2} messages from the current conversation.\n\n[USER]\n${hintText(context)}`);
+    `[CONVERSATION PREFIX]\nPi's system instructions and tool definitions, followed by ${count} messages from the current conversation.\n\n[USER]\n${hintText(context)}`);
 }
 
 test("automatic reconstruction replaces a rejected draft before sending the edited history", async () => {
@@ -35,7 +32,7 @@ test("automatic reconstruction replaces a rejected draft before sending the edit
     session.setThinkingLevel("medium");
     const requests: TranscriptContext[] = [];
     const planningLevels: (string | undefined)[] = [];
-    const longAnswer = "large evidence " + "🦉".repeat(5000);
+    const longAnswer = "large evidence " + "🦉".repeat(3500);
     faux.setResponses([
       (context) => { requests.push(context); return fauxAssistantMessage(longAnswer); },
       (context, options) => {
@@ -167,9 +164,7 @@ test("manual progress shows the guide, reused conversation and hint, then shows 
       (context) => {
         chatDuringPlanning = chat.at(-1);
         assertRequestCard(renderEntry(manager.getLeafEntry()!, true, 2048), context);
-        assert.ok(hintText(context).startsWith(
-          'User focus: "keep the evidence"\n\nCompaction Hint:\n',
-        ));
+        assert.match(hintText(context), /^User focus: "keep the evidence"\n\nCompaction Hint:\n/m);
         return fauxAssistantMessage('```text\n#2 start\n#2 truncate :short evidence\n```');
       },
       (context) => { outgoing = context; return fauxAssistantMessage("continued"); },
@@ -195,6 +190,7 @@ test("manual progress shows the guide, reused conversation and hint, then shows 
 
 test("independent planning honors Pi retries and provider options with its cache disabled", async () => {
   const { session, manager, faux, errors, chat } = await fixture(false, undefined, {
+    "context-reconstructor": { prefixMode: false },
     transport: "sse",
     thinkingBudgets: { high: 1000 },
     httpIdleTimeoutMs: 7000,
@@ -262,7 +258,7 @@ test("reconstruct-ctx shows only indexed rows without sending them or adding ses
     faux.setResponses([
       fauxAssistantMessage("Evidence for the planner.\nSecond line."),
       (context) => {
-        assert.equal(hintText(context), `User focus: "focus on evidence"\n\nCompaction Hint:\n${preview}`);
+        assert.ok(hintText(context).endsWith(`\n\nUser focus: "focus on evidence"\n\nCompaction Hint:\n${preview}`));
         return plan("#2 start\n#2 keep");
       },
     ]);
@@ -482,8 +478,8 @@ test("automatic reconstruction sends a summary in place of opaque THINK", async 
   }
 });
 
-test("a format retry sends the same guide and full conversation with the draft and error in the final hint", async () => {
-  const { session, manager, faux, chat } = await fixture(false);
+test("an isolated format retry sends the same guide and full conversation with the draft and error in the final hint", async () => {
+  const { session, manager, faux, chat } = await fixture(false, undefined, { "context-reconstructor": { prefixMode: false } });
   const broken = "#0 keep\n#1~2 drop\nsummary>\nThe earlier exchange is complete.";
   const corrected = "#1 start\n#1~2 drop\nsummary>\nThe earlier exchange is complete.";
   try {

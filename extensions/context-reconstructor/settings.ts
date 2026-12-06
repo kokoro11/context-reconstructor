@@ -1,4 +1,4 @@
-/** Read effective Pi settings for triggers, planner guidance, and protected history. */
+/** Read effective Pi settings for triggers, planning mode, guidance, and protected history. */
 
 import { DEFAULT_COMPACTION_SETTINGS, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 
@@ -9,6 +9,7 @@ type Trigger =
 export interface ReconstructorSettings {
   trigger: Trigger;
   noMidRunTrigger: boolean;
+  prefixMode: boolean;
   summaryGuide?: string;
   protectedMessages: ReadonlySet<string>;
 }
@@ -16,6 +17,7 @@ export interface ReconstructorSettings {
 export const DEFAULT_SETTINGS: ReconstructorSettings = {
   trigger: { type: "default" },
   noMidRunTrigger: true,
+  prefixMode: true,
   protectedMessages: new Set(),
 };
 
@@ -61,6 +63,8 @@ export function readSettings(pi: ExtensionAPI, warn: (message: string) => void):
   if (isObject(raw)) {
     if (typeof raw.noMidRunTrigger === "boolean") settings.noMidRunTrigger = raw.noMidRunTrigger;
     else if (raw.noMidRunTrigger !== undefined) warn("context-reconstructor.noMidRunTrigger must be a boolean. Automatic checks wait for run boundaries.");
+    if (typeof raw.prefixMode === "boolean") settings.prefixMode = raw.prefixMode;
+    else if (raw.prefixMode !== undefined) warn("context-reconstructor.prefixMode must be a boolean. Using prefix mode.");
     if (typeof raw.summaryGuide === "string") settings.summaryGuide = raw.summaryGuide;
     else if (raw.summaryGuide !== undefined) warn("context-reconstructor.summaryGuide must be a string. Using the built-in guide.");
     if (raw.protectedMessages !== undefined) settings.protectedMessages = parseProtectedMessages(raw.protectedMessages, warn);

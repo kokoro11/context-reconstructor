@@ -31,6 +31,7 @@ Add a `context-reconstructor` object to your Pi `settings.json` or the project's
   "context-reconstructor": {
     "trigger": { "type": "context-threshold", "value": 80 },
     "noMidRunTrigger": true,
+    "prefixMode": true,
     "summaryGuide": "Record open decisions and the next concrete step.",
     "protectedMessages": ["USER", "ASSISTANT", "SUMMARY", "TOOL:read"]
   }
@@ -51,15 +52,17 @@ The trigger sets the context size above which reconstruction is requested:
 
 `noMidRunTrigger` defaults to `true` for every trigger. Automatic reconstruction checks before the first model request for a newly submitted user prompt and after the assistant finishes the full run. Set this option to `false` to check before every model request, including between tool calls and their follow-up requests.
 
+`prefixMode` defaults to `true`. Manual and automatic planning extend Pi's native request with one final user message containing the reconstruction guide and edit index. This keeps the system instructions, tool definitions, and conversation in place and reuses the conversation's cache settings. Reconstruction never executes tools. Set `prefixMode` to `false` to use a separate request with a reconstruction-specific system prompt, no tool definitions, and caching disabled.
+
 `summaryGuide` replaces the built-in summary instructions. Omit it for the built-in guide or use `""` to remove that section.
 
 `protectedMessages` marks matching history as `[protected]`. Use `USER` for user messages, `ASSISTANT` for assistant text, `SUMMARY` for summaries, and `TOOL:<name>` for both calls and results of an exact tool name. The default list is empty; Pi's system entries remain protected.
 
-Manual and automatic reconstruction use a separate planning request with prompt caching disabled. Planning follows Pi's thinking level and budgets, transport, timeouts, and retry settings. `/reconstruct` works while Pi is idle without starting an assistant turn.
+Planning follows Pi's model settings, transport, timeouts, and retry settings. `/reconstruct` works while Pi is idle without starting an assistant turn. Cache reuse depends on the provider, the age and length of the shared prefix, and changes to the model, tools, or conversation.
 
 ## How edits work
 
-Each planning request starts with the reconstruction guide, then includes the conversation without its usual system instructions or active tool definitions. Past tool calls and results remain in the conversation. The last message contains the edit index. On a retry, that message also contains the previous script, when available, and the error.
+Past tool calls and results remain in the planning conversation in both modes. On a retry, the final message also contains the previous script, when available, and the error.
 
 The edit index shows roles, estimated token counts, and previews of up to 128 UTF-8 bytes per entry. The protected `#0 SYSTEM` row is omitted; other entries keep their indices. Index numbers are temporary and may change after reconstruction. The model submits instructions like these:
 

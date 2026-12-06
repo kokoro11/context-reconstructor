@@ -2,11 +2,11 @@
 
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { resolve, join } from "node:path";
-import type { TranscriptContext } from "@earendil-works/pi-ai";
+import type { Api, Model, Provider, TranscriptContext } from "@earendil-works/pi-ai";
 import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import {
   createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager,
-  type AgentSession, type ExtensionUIContext, type SessionEntry, type Theme,
+  type AgentSession, type ExtensionFactory, type ExtensionUIContext, type SessionEntry, type Theme,
 } from "@earendil-works/pi-coding-agent";
 import contextReconstructor from "../extensions/context-reconstructor/index.ts";
 
@@ -15,6 +15,7 @@ export const LONG_ANSWER = "large evidence ".repeat(600);
 export async function fixture(
   automatic: boolean, previous?: SessionManager, config?: object,
   createUI?: (session: AgentSession) => ExtensionUIContext,
+  custom?: { provider: Provider; model: Model<Api>; extensions?: ExtensionFactory[] },
 ) {
   mkdirSync(".temp", { recursive: true });
   const cwd = previous?.getCwd() ?? mkdtempSync(resolve(".temp", "pi-test-"));
@@ -39,16 +40,16 @@ export async function fixture(
     authPath: join(agentDir, "auth.json"), modelsPath: null,
     modelsStorePath: join(agentDir, "model-cache.json"), refreshOnCreate: false,
   });
-  modelRuntime.registerNativeProvider(faux.provider);
+  modelRuntime.registerNativeProvider(custom?.provider ?? faux.provider);
   const resourceLoader = new DefaultResourceLoader({
-    cwd, agentDir, settingsManager: settings, extensionFactories: [contextReconstructor],
+    cwd, agentDir, settingsManager: settings, extensionFactories: [contextReconstructor, ...(custom?.extensions ?? [])],
     noSkills: true, noContextFiles: true, noThemes: true, noPromptTemplates: true,
     systemPrompt: "Fixed test instructions.",
   });
   await resourceLoader.reload();
   const manager = previous ?? SessionManager.create(cwd, join(cwd, "sessions"));
   const { session } = await createAgentSession({
-    cwd, agentDir, modelRuntime, model: faux.getModel(), resourceLoader, sessionManager: manager,
+    cwd, agentDir, modelRuntime, model: custom?.model ?? faux.getModel(), resourceLoader, sessionManager: manager,
     settingsManager: settings, noTools: "builtin",
   });
   const errors: unknown[] = [];

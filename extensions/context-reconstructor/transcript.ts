@@ -5,6 +5,7 @@ import { contentText, type AssistantMessage } from "@earendil-works/pi-ai";
 import type { EntryRenderOptions, ExtensionAPI, Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
 import { Box, Spacer, Text } from "@earendil-works/pi-tui";
 import { readRecord, RECORD_TYPE, type RecordData } from "./history.ts";
+import type { PlanPrompt } from "./planner.ts";
 
 export const NOTICE_TYPE = "context-reconstructor:notice";
 type Tone = "info" | "warning" | "error";
@@ -45,9 +46,12 @@ export function plainText(text: string): string {
   return stripVTControlCharacters(text).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
 }
 
-export function requestDetail(guide: string, input: string, conversationLength: number): CardDetail {
+export function requestDetail({ guide, input, conversationLength }: PlanPrompt): CardDetail {
   const history = `${conversationLength} ${conversationLength === 1 ? "message" : "messages"} from the current conversation.`;
-  return { kind: "request", text: `[SYSTEM]\n${guide}\n\n[CONVERSATION]\n${history}\n\n[USER]\n${input}` };
+  const prefix = guide === undefined
+    ? `[CONVERSATION PREFIX]\nPi's system instructions and tool definitions, followed by ${history}`
+    : `[SYSTEM]\n${guide}\n\n[CONVERSATION]\n${history}`;
+  return { kind: "request", text: `${prefix}\n\n[USER]\n${input}` };
 }
 
 export function replyDetail(response: AssistantMessage): CardDetail | undefined {
