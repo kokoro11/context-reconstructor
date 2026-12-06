@@ -581,7 +581,7 @@ test("discard an in-flight plan when the active branch changes", async () => {
     faux.setResponses([() => { start(); return delayed; }]);
     const reconstruction = session.prompt("/reconstruct");
     await started;
-    await session.navigateTree(original);
+    manager.branch(original);
     finish(plan("#1 start\n#1 drop"));
     await reconstruction;
 

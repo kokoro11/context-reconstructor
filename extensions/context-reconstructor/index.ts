@@ -14,6 +14,7 @@ import { contextTokens } from "./metrics.ts";
 import { resolvePlan } from "./plan.ts";
 import { MAX_PLAN_ATTEMPTS, requestCorrection, requestScript } from "./planner.ts";
 import { registerHintPreview } from "./preview.ts";
+import { startReconstruction } from "./progress.ts";
 import type { PlanRejection } from "./script.ts";
 import { DEFAULT_SETTINGS, readSettings, threshold } from "./settings.ts";
 import { NOTICE_TYPE, registerTranscript, replyDetail, requestDetail, type CardDetail, type ReconstructionOutcome } from "./transcript.ts";
@@ -48,15 +49,19 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
   const transcript = registerTranscript(pi);
   const { notice } = transcript;
   let editTime: number | undefined;
-  let active: AbortController | undefined;
+  let active: ReturnType<typeof startReconstruction> | undefined;
   let shuttingDown = false;
   let atUserStart = false;
   let lastAttempt: { message: string; model: ExtensionContext["model"] } | undefined;
   let settings = DEFAULT_SETTINGS;
 
   function clearRun(): void {
-    active?.abort();
+    const run = active;
     active = undefined;
+    if (run) {
+      run.controller.abort();
+      run.close(false);
+    }
     atUserStart = false;
     lastAttempt = undefined;
   }
@@ -68,7 +73,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     const currentUser = rows.findLast((row) => row.role === "USER");
     if (currentUser) currentUser.protected = true;
     const result = await reconstruct(rows, ctx, "", estimate);
-    if (result.status === "failed" && !shuttingDown) transcript.finish(result);
+    if ((result.status === "failed" || result.status === "cancelled") && !shuttingDown) transcript.finish(result);
     return result.status === "applied";
   }
 
@@ -106,8 +111,9 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     }
     const model = ctx.model;
     const tip = historyTip(ctx.sessionManager);
-    const controller = new AbortController();
-    active = controller;
+    const run = startReconstruction(ctx, originalEstimate === undefined);
+    active = run;
+    const { controller } = run;
     const signal = ctx.signal ? AbortSignal.any([ctx.signal, controller.signal]) : controller.signal;
     try {
       const requestSettings = SettingsManager.inMemory(pi.getSettings());
@@ -167,7 +173,10 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
       if (signal.aborted) return { status: "cancelled", reason: "Reconstruction was cancelled." };
       return { status: "failed", reason: error instanceof Error ? error.message : String(error) };
     } finally {
-      if (active === controller) active = undefined;
+      if (active === run) {
+        active = undefined;
+        run.close(true);
+      }
     }
   }
 
@@ -185,6 +194,26 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
   pi.on("before_agent_start", (event) => {
     atUserStart = event.messageType === "user";
   });
+  pi.on("input", (_event, ctx) => {
+    const ready = active?.inputReady;
+    if (!ready) return;
+    // Pi's terminal loop already waits for /reconstruct. Concurrent SDK or RPC
+    // prompts reach this hook early; resume the original input after the plan.
+    if (ctx.hasUI) ctx.ui.notify("Message queued for after reconstruction.", "info");
+    return ready.then((resume) => {
+      if (resume) return { action: "continue" };
+      if (ctx.hasUI && !shuttingDown) ctx.ui.notify("The session changed. Send your message again.", "warning");
+      return { action: "handled" };
+    });
+  });
+  const guardManualReconstruction = (_event: unknown, ctx: ExtensionContext) => {
+    if (!active?.inputReady) return;
+    if (ctx.hasUI) ctx.ui.notify("Wait for reconstruction to finish before changing sessions or branches.", "info");
+    return { cancel: true };
+  };
+  pi.on("session_before_switch", guardManualReconstruction);
+  pi.on("session_before_fork", guardManualReconstruction);
+  pi.on("session_before_tree", guardManualReconstruction);
   pi.on("session_tree", (_event, ctx) => restore(ctx));
   pi.on("session_shutdown", () => {
     shuttingDown = true;
