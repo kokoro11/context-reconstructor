@@ -3,6 +3,7 @@
 interface Target {
   from: number;
   to: number;
+  line: number;
 }
 
 type Instruction = Target & (
@@ -27,7 +28,6 @@ export interface PlanRejection {
 
 export const REJECT_MARKER = "<<<fail_current_reconstruct>>>";
 
-const SKIPPED_TARGETS = "Skipped invalid targets, protected entries, or conflicting ranges.";
 const START = /^start[ \t]+#(\d+)$/;
 const EDIT = /^(keep|truncate|drop)[ \t]+#(\d+)(?:[ \t]*~[ \t]*#?(\d+))?(?:[ \t]+(?:("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`)|(\d+)))?$/;
 const DROP_ALL_THINK = /^drop_all_think[ \t]+(\d+)$/;
@@ -45,6 +45,41 @@ export function extractTextScript(text: string): string | undefined {
 
 function formatError(line: number, message: string): PlanRejection {
   return { reason: `Line ${line + 1}: ${message}`, retry: "format" };
+}
+
+function targetLabel(from: number | string, to: number | string = from): string {
+  return from === to ? `#${from}` : `#${from}~${to}`;
+}
+
+function targetIssue({ from, to, op }: Instruction, start: number, protectedCount: Uint32Array): string | undefined {
+  if (from > to) return "the range starts after it ends";
+  const last = protectedCount.length - 2;
+  if (to > last) return `the target is outside the index (#0~${last})`;
+  if (from < start) return `the target starts before start #${start}`;
+  if (op !== "keep" && protectedCount[to + 1] - protectedCount[from] === to - from + 1) {
+    return from === to ? "the entry is protected" : "every entry in the range is protected";
+  }
+}
+
+function describeInstruction({ from, to, op }: Instruction): string {
+  return `${op === "replace" ? "truncate" : op} ${targetLabel(from, to)}`;
+}
+
+function findConflicts(instructions: readonly Instruction[]): string | undefined {
+  let covering: Instruction | undefined;
+  let conflicts: string[] | undefined;
+  // Sorted by start: the prior range ending farthest right detects any overlap.
+  for (const instruction of instructions) {
+    if (covering && instruction.from <= covering.to) {
+      const overlap = targetLabel(instruction.from, Math.min(instruction.to, covering.to));
+      (conflicts ??= []).push(
+        `Line ${instruction.line + 1}: ${describeInstruction(instruction)} overlaps ` +
+        `line ${covering.line + 1} (${describeInstruction(covering)}) at ${overlap}.`,
+      );
+    }
+    if (!covering || instruction.to > covering.to) covering = instruction;
+  }
+  return conflicts?.join("\n");
 }
 
 function decodeReplacement(literal: string): string {
@@ -79,7 +114,7 @@ export function parseScript(
   const candidates: Instruction[] = [];
   let dropThinkLimit: number | undefined;
   let summary: string | undefined;
-  let skipped: string | undefined;
+  let skipped: string[] | undefined;
   for (let i = first + 1; i < lines.length; i++) {
     const line = lines[i].trim();
     if (!line) continue;
@@ -87,7 +122,7 @@ export function parseScript(
       const body = lines.slice(i + 1).join("\n");
       if (body.trim()) {
         if (start < rows.length) summary = body;
-        else skipped ??= "Skipped the summary because start is past the last entry.";
+        else (skipped ??= []).push(`Line ${i + 1}: skipped summary>: start #${start} is past the last entry.`);
       }
       break;
     }
@@ -110,45 +145,30 @@ export function parseScript(
     let instruction: Instruction;
     if (op === "keep" || op === "drop") {
       if (quoted !== undefined || digits !== undefined) return formatError(i, `${op} accepts only an index or range.`);
-      instruction = { op, from, to };
+      instruction = { op, from, to, line: i };
     } else if (quoted !== undefined) {
       try {
-        instruction = { op: "replace", from, to, text: decodeReplacement(quoted), range: match[3] !== undefined };
+        instruction = { op: "replace", from, to, line: i, text: decodeReplacement(quoted), range: match[3] !== undefined };
       } catch {
         return formatError(i, "The truncate replacement contains an invalid escape or control character.");
       }
     } else if (digits !== undefined) {
       const limit = Number(digits);
       if (!Number.isSafeInteger(limit)) return formatError(i, "The truncate limit must be a nonnegative safe integer.");
-      instruction = { op: "truncate", from, to, limit };
+      instruction = { op: "truncate", from, to, line: i, limit };
     } else {
       return formatError(i, "truncate requires a nonnegative integer or quoted text.");
     }
-    if (from < start || from > to || to >= rows.length ||
-        (op !== "keep" && protectedCount[to + 1] - protectedCount[from] === to - from + 1)) {
-      skipped ??= SKIPPED_TARGETS;
+    const issue = targetIssue(instruction, start, protectedCount);
+    if (issue) {
+      (skipped ??= []).push(`Line ${i + 1}: skipped ${op} ${targetLabel(match[2], match[3])}: ${issue}.`);
     } else {
       candidates.push(instruction);
     }
   }
 
-  // All instructions in an overlapping cluster fall back to keep.
   candidates.sort((a, b) => a.from - b.from);
-  const instructions: Instruction[] = [];
-  for (let i = 0; i < candidates.length;) {
-    const instruction = candidates[i];
-    let end = instruction.to;
-    let j = i + 1;
-    while (j < candidates.length && candidates[j].from <= end) {
-      end = Math.max(end, candidates[j++].to);
-    }
-    if (j > i + 1) {
-      skipped ??= SKIPPED_TARGETS;
-      instructions.push({ op: "keep", from: instruction.from, to: end });
-    } else {
-      instructions.push(instruction);
-    }
-    i = j;
-  }
-  return { start, instructions, dropThinkLimit, summary, skipped };
+  const conflicts = findConflicts(candidates);
+  if (conflicts) return { reason: conflicts, retry: "format" };
+  return { start, instructions: candidates, dropThinkLimit, summary, skipped: skipped?.join("\n") };
 }

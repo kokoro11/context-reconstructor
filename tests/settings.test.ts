@@ -319,7 +319,7 @@ test("tool mode reports progress and outcomes without tool previews or changes t
         assert.match(hint, /#2 ASSISTANT \[\d+ tok\] "large evidence/);
         assert.match(hint, /^#3 USER \[protected\] "next request"$/m);
         return fauxAssistantMessage(fauxToolCall("reconstruct", {
-          input: 'start #0\ndrop #0 1\ntruncate #2 "misapplied evidence"',
+          input: 'start #0\ndrop #1~3\ntruncate #2 "misapplied evidence"\nsummary>\nUnapplied summary.',
         }, { id: "invalid" }));
       },
       (context) => {
@@ -327,8 +327,9 @@ test("tool mode reports progress and outcomes without tool previews or changes t
         const invalid = context.messages.find((m) => m.role === "toolResult" && m.toolCallId === "invalid");
         assert.ok(invalid?.role === "toolResult");
         assert.equal(invalid.isError, true);
-        assert.match(contentText(invalid.content), /line 2.*drop/i);
+        assert.match(contentText(invalid.content), /Line 3: truncate #2 overlaps line 2 \(drop #1~3\) at #2\./);
         assert.equal(answerText(context), LONG_ANSWER);
+        assert.doesNotMatch(userText(context), /Unapplied summary\./);
         assert.equal(manager.getBranch().some((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE), false);
         return fauxAssistantMessage([
           fauxToolCall("reconstruct", {
@@ -370,7 +371,8 @@ test("tool mode reports progress and outcomes without tool previews or changes t
     assert.ok(applied?.role === "toolResult");
     assert.equal(applied.toolCallId, "apply");
     assert.equal(applied.isError, false);
-    assert.match(contentText(applied.content), /Context partially reconstructed.*Skipped invalid targets/s);
+    assert.match(contentText(applied.content), /Context partially reconstructed\..*Line 2: skipped drop #0: the entry is protected\./s);
+    assert.match(contentText(applied.content), /Line 5: skipped drop #999: the target is outside the index \(#0~3\)\./);
     assert.ok(other?.role === "toolResult");
     assert.equal(other.toolCallId, "same-batch");
     assert.ok(summary?.role === "user");
@@ -380,7 +382,7 @@ test("tool mode reports progress and outcomes without tool previews or changes t
     assert.match(contentText(stale.content), /No active compaction hint/);
     assert.equal(manager.getBranch().filter((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE).length, 1);
     assert.ok(chat.some((card) => /Context threshold reached/.test(card)));
-    assert.ok(chat.some((card) => /Attempt 1\/3: Line 2:.*drop/i.test(card)));
+    assert.ok(chat.some((card) => /Attempt 1\/3 rejected: Line 3: truncate #2 overlaps line 2/.test(card)));
     assert.ok(chat.some((card) => /Context partially reconstructed: 0 entries dropped, 1 entry truncated; 3 entries kept, 1 summary/.test(card)));
     assert.ok(chat.some((card) => /Reconstruction failed: No active compaction hint/.test(card)));
     assert.deepEqual(errors, []);

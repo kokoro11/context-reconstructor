@@ -121,7 +121,7 @@ export function registerTranscript(pi: ExtensionAPI) {
       notice(headline, "info", { kind: "index", text });
     },
     retry(attempt: number, maxAttempts: number, reason: string, detail?: CardDetail) {
-      notice(`Attempt ${attempt}/${maxAttempts}: ${reason}`, "warning", detail);
+      notice(`Attempt ${attempt}/${maxAttempts} rejected: ${reason}`, "error", detail);
     },
     finish({ status, reason, detail }: ReconstructionOutcome) {
       if (status === "failed") notice(`Reconstruction failed: ${reason}`, "error", detail);

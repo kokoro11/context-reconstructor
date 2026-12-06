@@ -248,8 +248,6 @@ test("the last valid drop_all_think limit applies from start, with keep and summ
   assert.deepEqual(new Map(plan.edits), new Map([
     [rows[8].key, null], [rows[11].key, { text: "Keep this finding.", summary: true }],
   ]));
-  const conflicting = resolveEdits("start #8\ndrop_all_think 3\ndrop #9~11\nkeep #9", rows);
-  assert.deepEqual(conflicting.edits, [[rows[8].key, null]]);
 });
 
 test("bulk removal of signed THINK preserves its tool exchange as ordinary history", () => {
@@ -300,20 +298,40 @@ test("the rejection marker discards the entire draft wherever it occurs", () => 
   }
 });
 
-test("conflicting, protected, and out-of-range directives are reported and skipped", () => {
+test("overlapping instructions reject the entire draft and identify the conflicts", () => {
+  const rows = indexHistory(history().buildSessionProjection());
+  const plan = resolvePlan([
+    "start #1", "drop #6", 'truncate #4 "Recorded an outcome."',
+    "drop #2~5", "keep #5", "summary>", "Unapplied summary.",
+  ].join("\n"), rows);
+  assert.deepEqual(plan, {
+    retry: "format",
+    reason: [
+      "Line 3: truncate #4 overlaps line 4 (drop #2~5) at #4.",
+      "Line 5: keep #5 overlaps line 4 (drop #2~5) at #5.",
+    ].join("\n"),
+  });
+});
+
+test("skipped directives report their line, target, and reason", () => {
   const session = history();
   session.appendMessage({ role: "system", timestamp: 7, content: "updated tool instructions" });
+  session.appendMessage({ role: "system", timestamp: 8, content: "additional instructions" });
   const rows = indexHistory(session.buildSessionProjection())!;
   const script = [
-    "start #0", "drop #0", "drop #3~2", "drop #5", "keep #5 ~ #6",
-    "drop #6~7", "drop #99999999999999999999", "drop #2",
+    "start #1", "drop #0", "drop #3~2", "truncate #7~8 16", "drop #99999999999999999999", "drop #2",
   ].join("\r\n");
   const plan = resolveEdits(script, rows);
   assert.deepEqual(plan.edits, [[rows[2].key, null]]);
-  assert.match(plan.warning ?? "", /Skipped invalid targets/);
+  assert.equal(plan.warning, [
+    "Line 2: skipped drop #0: the target starts before start #1.",
+    "Line 3: skipped drop #3~2: the range starts after it ends.",
+    "Line 4: skipped truncate #7~8: every entry in the range is protected.",
+    "Line 5: skipped drop #99999999999999999999: the target is outside the index (#0~8).",
+  ].join("\n"));
   const rendered = renderHistory(rows, { changes: new Map(plan.edits) });
   assert.equal(rendered[0], rows[0].message);
-  assert.equal(rendered.at(-1), rows[7].message);
+  assert.equal(rendered.at(-1), rows[8].message);
 });
 
 test("dropping only a result replays the call arguments as history", () => {

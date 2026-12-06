@@ -325,7 +325,7 @@ test("manual reconstruction explains in chat why it kept the context unchanged o
     assert.match(chat.at(-1) ?? "", /ctrl\+o.*edit plan/i);
     assert.match(renderEntry(manager.getLeafEntry()!, true) ?? "", /start #2\nkeep #2/);
     await session.prompt("/reconstruct");
-    const skipped = manager.getBranch().find((entry) => renderEntry(entry)?.includes("Skipped invalid"));
+    const skipped = manager.getBranch().find((entry) => renderEntry(entry)?.includes("Line 2: skipped drop #0: the entry is protected."));
     const missing = manager.getBranch().find((entry) => renderEntry(entry)?.includes("did not return an edit plan"));
     assert.ok(skipped);
     assert.match(renderEntry(skipped, true) ?? "", /start #0\ndrop #0/);
