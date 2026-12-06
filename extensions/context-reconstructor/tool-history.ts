@@ -86,7 +86,7 @@ export function planToolHistory(
       if (row.protected) {
         return {
           reason: `This edit would change how protected #${index} ${row.role} is sent. Keep its tool exchange intact.`,
-          retry: "rewrite",
+          retry: true,
         };
       }
       earliest = Math.min(earliest, index);
@@ -95,7 +95,7 @@ export function planToolHistory(
     if (earliest < start) {
       return {
       reason: `#${earliest} ${rows[earliest].role} needs to be sent as history, but #${start} start preserves it unchanged. Use #${earliest} start or earlier, or keep the tool exchange intact.`,
-        retry: "rewrite",
+        retry: true,
       };
     }
   }

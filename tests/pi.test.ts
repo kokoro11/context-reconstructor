@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { test } from "node:test";
-import { getCurrentSystemMessage, type TranscriptContext } from "@earendil-works/pi-ai";
+import { contentText, getCurrentSystemMessage, getCurrentTools, type TranscriptContext } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { estimateTokens, SessionManager } from "@earendil-works/pi-coding-agent";
 import { RECORD_TYPE } from "../extensions/context-reconstructor/history.ts";
@@ -13,17 +13,20 @@ function plan(script: string) {
   return fauxAssistantMessage(script);
 }
 
+function hintText(context: TranscriptContext): string {
+  const hint = context.messages.at(-1);
+  assert.ok(hint?.role === "user");
+  return contentText(hint.content);
+}
+
 function assertRequestCard(card: string | undefined, context: TranscriptContext) {
   assert.ok(card);
-  const [system, user] = context.messages;
-  assert.equal(context.messages.length, 2);
+  const [system] = context.messages;
   assert.equal(system.role, "system");
-  assert.equal(user.role, "user");
   assert.equal(typeof system.content, "string");
-  assert.equal(typeof user.content, "string");
   assert.equal(system.toolsAdded?.length ?? 0, 0);
   assert.equal(card.slice(card.indexOf("\n") + 1).trimStart(),
-    `[SYSTEM]\n${system.content}\n\n[USER]\n${user.content}`);
+    `[SYSTEM]\n${system.content}\n\n[CONVERSATION]\n${context.messages.length - 2} messages from the current conversation.\n\n[USER]\n${hintText(context)}`);
 }
 
 test("automatic reconstruction replaces a rejected draft before sending the edited history", async () => {
@@ -54,17 +57,18 @@ test("automatic reconstruction replaces a rejected draft before sending the edit
     await session.prompt("new prompt");
     assert.deepEqual(planningLevels, ["medium", "medium"]);
     assert.equal(faux.getPendingResponseCount(), 0);
-    const hint = userText(requests[1]);
+    const hint = hintText(requests[1]);
     assert.doesNotMatch(hint, /^#0 SYSTEM/m);
     assert.match(hint, /^#1 USER \[protected\] :original request$/m);
     const preview = /^#2 ASSISTANT \[\d+ tok\] :(.*)$/m.exec(hint)?.[1];
     assert.ok(preview);
     assert.equal(preview, "large evidence " + "🦉".repeat(28) + "...");
     assert.deepEqual(requests[1].messages[0].role, "system");
-    const rewrite = userText(requests[2]);
-    assert.match(rewrite, /write a new edit-script from scratch/i);
-    assert.ok(rewrite.endsWith(hint));
-    assert.doesNotMatch(rewrite, /discarded evidence/);
+    const rewrite = hintText(requests[2]);
+    assert.ok(rewrite.startsWith(hint));
+    assert.match(rewrite, /Previous edit plan:\n#2 start\n#2 truncate :discarded evidence/);
+    assert.match(rewrite, /Previous attempt rejected: The model flagged this edit plan for rejection\.$/);
+    assert.deepEqual(requests[2].messages.slice(0, -1), requests[1].messages.slice(0, -1));
     assert.deepEqual(requests[3].messages.slice(0, 2), requests[0].messages.slice(0, 2));
     assert.equal(answerText(requests[3]), "short evidence");
     assert.equal(userText(requests[3]),
@@ -153,7 +157,7 @@ test("manual edits survive restart, reindex summaries, and stay on the branch th
   }
 });
 
-test("manual progress shows the complete model request and the result directly shows the Edit-Script", async () => {
+test("manual progress shows the guide, reused conversation and hint, then shows the Edit-Script", async () => {
   const { session, manager, faux, chat, renderEntry } = await fixture(false);
   try {
     let outgoing!: TranscriptContext;
@@ -163,7 +167,7 @@ test("manual progress shows the complete model request and the result directly s
       (context) => {
         chatDuringPlanning = chat.at(-1);
         assertRequestCard(renderEntry(manager.getLeafEntry()!, true, 2048), context);
-        assert.ok(userText(context).startsWith(
+        assert.ok(hintText(context).startsWith(
           'User focus: "keep the evidence"\n\nCompaction Hint:\n',
         ));
         return fauxAssistantMessage('```text\n#2 start\n#2 truncate :short evidence\n```');
@@ -177,7 +181,7 @@ test("manual progress shows the complete model request and the result directly s
     const originalTokens = estimateTokens(system) + 4 + 7; // User and assistant text.
     await session.prompt("/reconstruct keep the evidence");
     assert.deepEqual(manager.buildSessionProjection().messages, messages);
-    assert.match(chatDuringPlanning ?? "", /\[reconstruct\].*ctrl\+o.*request/);
+    assert.match(chatDuringPlanning ?? "", /\[reconstruct\].*ctrl\+o.*planning prompt/);
     assert.equal(renderEntry(manager.getLeafEntry()!, true, 2048),
       '[reconstruct] Context reconstructed: 0 entries dropped, 1 entry truncated; 2 entries kept, 0 summaries written; ' +
       `-3 tokens, ${Number((300 / originalTokens).toFixed(1))}% compressed.\n\n#2 start\n#2 truncate :short evidence`);
@@ -203,7 +207,7 @@ test("independent planning honors Pi retries and provider options with its cache
     const plannerSessions: string[] = [];
     session.setThinkingLevel("high");
     const draft: Parameters<typeof faux.setResponses>[0][number] = (context, options) => {
-      assert.equal(answerText(context), "");
+      assert.equal(answerText(context), "The checks passed.");
       assert.ok(options?.sessionId);
       assert.notEqual(options.sessionId, normalSession);
       assert.equal(options.cacheRetention, "none");
@@ -258,7 +262,7 @@ test("reconstruct-ctx shows only indexed rows without sending them or adding ses
     faux.setResponses([
       fauxAssistantMessage("Evidence for the planner.\nSecond line."),
       (context) => {
-        assert.equal(userText(context), `User focus: "focus on evidence"\n\nCompaction Hint:\n${preview}`);
+        assert.equal(hintText(context), `User focus: "focus on evidence"\n\nCompaction Hint:\n${preview}`);
         return plan("#2 start\n#2 keep");
       },
     ]);
@@ -341,11 +345,12 @@ test("rejects tool calls and unfinished scripts before applying a complete text 
         fauxToolCall("reconstruct", { input: "#2 start\n#2 drop" }),
       ], { stopReason: "toolUse" }),
       (context) => {
-        assert.match(userText(context), /did not finish the edit plan/);
+        assert.match(hintText(context), /did not finish the edit plan/);
+        assert.doesNotMatch(hintText(context), /Previous edit plan:/);
         return fauxAssistantMessage("#2 start\n#2 drop", { stopReason: "length" });
       },
       (context) => {
-        assert.match(userText(context), /output limit/);
+        assert.match(hintText(context), /Previous edit plan:\n#2 start\n#2 drop\n\nPrevious attempt rejected:.*output limit/);
         assert.equal(manager.getBranch().some((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE), false);
         return fauxAssistantMessage([fauxThinking("internal thoughts"), fauxText('#2 start\n#2 truncate :usable evidence')]);
       },
@@ -378,7 +383,7 @@ test("manual reconstruction explains in chat why it kept the context unchanged o
       plan("#2 start\n#2 keep"),
       plan(rejectedDraft),
       (context) => {
-        assert.match(userText(context), /Validation error: Line 3: #2 truncate: the entry is protected\./);
+        assert.match(hintText(context), /Previous attempt rejected: Line 3: #2 truncate: the entry is protected\./);
         assert.equal(manager.getBranch().some((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE), false);
         return fauxAssistantMessage("The opening evidence looks useful.");
       },
@@ -421,7 +426,7 @@ test("opaque THINK rows show only provider text, when available, in the planning
         { ...fauxThinking(""), thinkingSignature: "signature-without-text" },
         { ...fauxThinking("[Reasoning redacted]Supplied reasoning summary."), ...opaque },
       ]),
-      (context) => { hint = userText(context); return plan("#2 start\n#2~4 keep"); },
+      (context) => { hint = hintText(context); return plan("#2 start\n#2~4 keep"); },
     ]);
     await session.prompt("initial request");
     await session.prompt("/reconstruct");
@@ -477,8 +482,8 @@ test("automatic reconstruction sends a summary in place of opaque THINK", async 
   }
 });
 
-test("requests one format correction before applying a plan without a start line", async () => {
-  const { session, manager, faux, chat, renderEntry } = await fixture(false);
+test("a format retry sends the same guide and full conversation with the draft and error in the final hint", async () => {
+  const { session, manager, faux, chat } = await fixture(false);
   const broken = "#0 keep\n#1~2 drop\nsummary>\nThe earlier exchange is complete.";
   const corrected = "#1 start\n#1~2 drop\nsummary>\nThe earlier exchange is complete.";
   try {
@@ -486,28 +491,78 @@ test("requests one format correction before applying a plan without a start line
     const planningLevels: (string | undefined)[] = [];
     faux.setResponses([
       (context) => { requests.push(context); return fauxAssistantMessage(LONG_ANSWER); },
-      (_context, options) => { planningLevels.push(options?.reasoning); return plan(broken); },
       (context, options) => {
+        requests.push(context);
         planningLevels.push(options?.reasoning);
-        assertRequestCard(renderEntry(manager.getLeafEntry()!, true, 2048), context);
-        assert.match(userText(context), /first line must be #N start/i);
-        assert.ok(userText(context).includes(broken));
+        return plan(broken);
+      },
+      (context, options) => {
+        requests.push(context);
+        planningLevels.push(options?.reasoning);
         assert.equal(manager.getBranch().some((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE), false);
         return plan(corrected);
       },
       (context) => { requests.push(context); return fauxAssistantMessage("continued"); },
     ]);
+    session.setActiveToolsByName(["read"]);
     await session.prompt("completed request");
     session.setThinkingLevel("high");
-    await session.prompt("/reconstruct");
+    await session.prompt("/reconstruct keep the evidence");
+    const [first, initial, retry] = requests;
+    assert.ok(getCurrentTools(first.messages).some((tool) => tool.name === "read"));
+    assert.deepEqual(getCurrentTools(initial.messages), []);
+    assert.notDeepEqual(initial.messages[0], first.messages[0]);
+    assert.deepEqual(initial.messages.map((message) => message.role), ["system", "user", "assistant", "user"]);
+    assert.deepEqual(initial.messages[1], first.messages[1]);
+    assert.equal(answerText(initial), LONG_ANSWER);
+    assert.match(hintText(initial), /^User focus: "keep the evidence"\n\nCompaction Hint:/);
+    assert.doesNotMatch(hintText(initial), /Previous attempt rejected|Previous edit plan/);
+    assert.deepEqual(retry.messages.slice(0, -1), initial.messages.slice(0, -1));
+    assert.equal(hintText(retry), `${hintText(initial)}\n\nPrevious edit plan:\n${broken}\n\nPrevious attempt rejected: The first line must be #N start.`);
     assert.deepEqual(planningLevels, ["high", "high"]);
-    assert.ok(chat.some((line) => /asking for a corrected plan/i.test(line)));
+    assert.ok(chat.some((line) => /asking for a new plan/i.test(line)));
     assert.match(chat.at(-1) ?? "", /2 entries dropped/);
     await session.prompt("continue");
-    assert.deepEqual(requests[1].messages[0], requests[0].messages[0]);
-    assert.equal(answerText(requests[1]), "");
-    assert.equal(userText(requests[1]),
+    assert.deepEqual(requests[3].messages[0], requests[0].messages[0]);
+    assert.equal(answerText(requests[3]), "");
+    assert.equal(userText(requests[3]),
       '<context_summary_message role="summary">\nThe earlier exchange is complete.\n</context_summary_message>\ncontinue');
+  } finally {
+    session.dispose();
+  }
+});
+
+test("planning honors Pi's image setting for images already in the conversation", async () => {
+  const { session, manager, faux, errors } = await fixture(false, undefined, { images: { blockImages: true } });
+  try {
+    manager.appendMessage({
+      role: "user", timestamp: 1, content: [
+        fauxText("Inspect the attachment."),
+        { type: "image", mimeType: "image/png", data: "aW1hZ2U=" },
+      ],
+    });
+    let request!: TranscriptContext;
+    faux.setResponses([(context) => { request = context; return plan("#1 start\n#1 keep"); }]);
+    await session.prompt("/reconstruct");
+    assert.deepEqual(request.messages[1], {
+      role: "user", timestamp: 1, content: [fauxText("Inspect the attachment."), fauxText("Image reading is disabled.")],
+    });
+    assert.deepEqual(errors, []);
+  } finally {
+    session.dispose();
+  }
+});
+
+test("planning reports insufficient room without dropping conversation messages", async () => {
+  const { session, manager, faux, chat, errors } = await fixture(false);
+  try {
+    manager.appendMessage({ role: "user", timestamp: 1, content: LONG_ANSWER.repeat(8) });
+    faux.setResponses([plan("#1 start\n#1 drop")]);
+    await session.prompt("/reconstruct");
+    assert.equal(faux.getPendingResponseCount(), 1);
+    assert.equal(manager.getBranch().some((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE), false);
+    assert.match(chat.at(-1) ?? "", /conversation and its edit index exceed the model's context window/i);
+    assert.deepEqual(errors, []);
   } finally {
     session.dispose();
   }
@@ -546,8 +601,10 @@ test("a standalone rejection marker requests one fresh draft and a second reject
       plan("#2 drop"),
       fauxAssistantMessage(marker),
       (context) => {
-        const input = userText(context);
-        assert.match(input, /write a new edit-script from scratch/i);
+        const input = hintText(context);
+        assert.match(input, /Previous attempt rejected: The model flagged this edit plan for rejection\./);
+        assert.match(input, /Previous edit plan:\n<<<fail_current_reconstruct>>>/);
+        assert.doesNotMatch(input, /#2 drop/);
         assert.match(input, /User focus: "keep the evidence"/);
         assert.match(input, /#2 ASSISTANT/);
         return fauxAssistantMessage(`\`\`\`text\n#2 start\n#2 drop\nsummary>\n${marker}\n\`\`\``);

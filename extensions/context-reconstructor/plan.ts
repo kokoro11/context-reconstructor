@@ -70,6 +70,6 @@ export function resolvePlan(
     const stats = measureReconstruction(rows, { changes: edits, summary, detached: detached && new Set(detached) }, originalEstimate);
     return { record: { version: 1, edits: [...edits], summary, detached, warning: skipped, stats } };
   }
-  if (skipped) return { reason: skipped, retry: "rewrite" };
+  if (skipped) return { reason: skipped, retry: true };
   return { reason: "The model chose to keep all entries." };
 }

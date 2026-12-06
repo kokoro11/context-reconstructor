@@ -13,7 +13,7 @@ import { registerEditorProgress } from "./editor-progress.ts";
 import { indexHistory, protectHistory, readRecord, RECORD_TYPE, renderHistory, type Row } from "./history.ts";
 import { contextTokens } from "./metrics.ts";
 import { resolvePlan } from "./plan.ts";
-import { MAX_PLAN_ATTEMPTS, requestCorrection, requestScript } from "./planner.ts";
+import { MAX_PLAN_ATTEMPTS, PLAN_WINDOW_ERROR, preparePlan, requestScript, type PreviousAttempt } from "./planner.ts";
 import { registerHintPreview } from "./preview.ts";
 import { startReconstruction } from "./progress.ts";
 import type { PlanRejection } from "./script.ts";
@@ -121,22 +121,21 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     const signal = ctx.signal ? AbortSignal.any([ctx.signal, controller.signal]) : controller.signal;
     try {
       const requestSettings = SettingsManager.inMemory(pi.getSettings());
-      let retry: { reason: string; draft?: string } | undefined;
+      const buildPrompt = preparePlan(model, rows, instructions, {
+        summaryGuide: settings.summaryGuide, blockImages: requestSettings.getBlockImages(),
+      });
+      let previous: PreviousAttempt | undefined;
       for (let attempt = 1; ; attempt++) {
-        const progress = (label: string) => ({
+        const prompt = buildPrompt(previous);
+        if (!prompt) return { status: "failed", reason: PLAN_WINDOW_ERROR };
+        const plan = await requestScript(ctx, model, signal, prompt, {
           settings: requestSettings,
-          onRequest(guide: string, input: string) {
+          onRequest(guide, input, conversationLength) {
+            const label = previous ? "Asking for a new plan" : "Asking the model for an edit plan";
             const headline = `${label} (attempt ${attempt}/${MAX_PLAN_ATTEMPTS})…`;
-            notice(headline, "info", requestDetail(guide, input));
+            notice(headline, "info", requestDetail(guide, input, conversationLength));
           },
         });
-        const correction = retry?.draft === undefined ? undefined
-          : requestCorrection(ctx, model, signal, retry.reason, retry.draft, progress("Asking for a corrected plan"));
-        const plan = await (correction ?? requestScript(ctx, model, rows, signal, instructions, {
-          ...progress(retry ? "Asking for a new plan" : "Asking the model for an edit plan"),
-          retryReason: retry?.reason,
-          summaryGuide: settings.summaryGuide,
-        }));
         signal.throwIfAborted();
         if (historyTip(ctx.sessionManager) !== tip || ctx.model !== model) {
           return { status: "cancelled", reason: "The conversation or model changed during planning. Run /reconstruct again." };
@@ -155,7 +154,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
             editTime = Date.now();
             return { status: "applied" };
           }
-          rejection = { reason: "The edit plan would not reduce the context size.", retry: "rewrite" };
+          rejection = { reason: "The edit plan would not reduce the context size.", retry: true };
         } else {
           rejection = resolved;
         }
@@ -167,11 +166,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
         if (!rejection.retry) return { status: "unchanged", reason, detail };
         if (attempt === MAX_PLAN_ATTEMPTS) return { status: "failed", reason, detail };
         transcript.retry(attempt, MAX_PLAN_ATTEMPTS, reason, detail);
-        retry = {
-          // Provider errors can contain request diagnostics. Show them locally only.
-          reason: !response || response.stopReason === "error" ? "The model request failed." : reason,
-          draft: rejection.retry === "format" ? script : undefined,
-        };
+        previous = { reason, draft: "script" in plan ? plan.script : plan.draft };
       }
     } catch (error) {
       if (signal.aborted) return { status: "cancelled", reason: "Reconstruction was cancelled." };

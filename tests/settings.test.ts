@@ -58,8 +58,9 @@ for (const trigger of [
       faux.setResponses([
         fauxAssistantMessage(LONG_ANSWER),
         (context) => {
-          assert.ok(userText(context).startsWith("Compaction Hint:\n"));
-          assert.match(userText(context), /^#1 USER \[protected\] :first request$/m);
+          const hint = context.messages.at(-1);
+          assert.ok(hint?.role === "user");
+          assert.match(contentText(hint.content), /^Compaction Hint:\n#1 USER \[protected\] :first request$/m);
           return fauxAssistantMessage('#2 start\n#2 truncate :evidence');
         },
         (context) => { outgoing = context; return fauxAssistantMessage("continued"); },
@@ -87,6 +88,9 @@ for (const noMidRunTrigger of [undefined, false]) {
         const text = userText(context);
         if (text.includes("Compaction Hint:")) {
           calls.push("plan");
+          assert.ok(context.messages.some((message) => message.role === "toolResult"));
+          assert.ok(context.messages.some((message) => message.role === "assistant" &&
+            message.content.some((block) => block.type === "toolCall" && block.name === "lookup")));
           return fauxAssistantMessage("#2 start\n#2 drop");
         }
         assert.ok(context.messages.some((message) => message.role === "toolResult"));

@@ -21,7 +21,7 @@ interface Script {
 
 export interface PlanRejection {
   reason: string;
-  retry?: "format" | "rewrite";
+  retry?: true;
 }
 
 export const REJECT_MARKER = "<<<fail_current_reconstruct>>>";
@@ -42,7 +42,7 @@ export function extractTextScript(text: string): string | undefined {
 }
 
 function formatError(line: number, message: string): PlanRejection {
-  return { reason: `Line ${line + 1}: ${message}`, retry: "format" };
+  return { reason: `Line ${line + 1}: ${message}`, retry: true };
 }
 
 function targetLabel(from: number | string, to: number | string = from): string {
@@ -63,14 +63,14 @@ export function parseScript(
   source: string, rows: readonly { protected: boolean }[],
 ): Script | PlanRejection {
   // Reject the whole draft, even when the marker is in a replacement or summary.
-  if (source.includes(REJECT_MARKER)) return { reason: "The model flagged this edit plan for rejection.", retry: "rewrite" };
+  if (source.includes(REJECT_MARKER)) return { reason: "The model flagged this edit plan for rejection.", retry: true };
   const lines = source.split(/\r?\n/);
   const first = lines.findIndex((line) => line.trim() !== "");
   const startMatch = first === -1 ? null : START.exec(lines[first].trim());
-  if (!startMatch) return { reason: "The first line must be #N start.", retry: "format" };
+  if (!startMatch) return { reason: "The first line must be #N start.", retry: true };
   const start = Number(startMatch[1]);
   if (!Number.isSafeInteger(start) || start > rows.length) {
-    return { reason: `The start line must use an index from #0 to #${rows.length}.`, retry: "rewrite" };
+    return { reason: `The start line must use an index from #0 to #${rows.length}.`, retry: true };
   }
 
   const protectedCount = new Uint32Array(rows.length + 1);
@@ -152,6 +152,6 @@ export function parseScript(
     }
   }
 
-  if (rejected) return { reason: rejected.join("\n"), retry: "format" };
+  if (rejected) return { reason: rejected.join("\n"), retry: true };
   return { start, instructions, dropThinkLimit, summary, skipped: skipped?.join("\n") };
 }

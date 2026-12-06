@@ -2,7 +2,7 @@
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { indexHistory, protectHistory } from "./history.ts";
-import { buildPlanPrompt } from "./planner.ts";
+import { PLAN_WINDOW_ERROR, preparePlan } from "./planner.ts";
 import type { ReconstructorSettings } from "./settings.ts";
 import { plainText } from "./transcript.ts";
 
@@ -22,9 +22,12 @@ export function registerHintPreview(pi: ExtensionAPI, getSettings: () => Reconst
       const { protectedMessages, summaryGuide } = getSettings();
       const rows = indexHistory(ctx.sessionManager.buildSessionProjection());
       protectHistory(rows, protectedMessages);
-      const prompt = buildPlanPrompt(model, rows, args.trim(), { summaryGuide });
+      const buildPrompt = preparePlan(model, rows, args.trim(), {
+        summaryGuide, blockImages: pi.getSettings().images?.blockImages,
+      });
+      const prompt = buildPrompt();
       if (!prompt) {
-        ctx.ui.notify("The history index exceeds the model's context window.", "warning");
+        ctx.ui.notify(PLAN_WINDOW_ERROR, "warning");
         return;
       }
       // Pi renders info notices in dim text in the chat, outside the session transcript.

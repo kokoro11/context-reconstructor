@@ -9,7 +9,7 @@ import { readRecord, RECORD_TYPE, type RecordData } from "./history.ts";
 export const NOTICE_TYPE = "context-reconstructor:notice";
 type Tone = "info" | "warning" | "error";
 const DETAILS = {
-  request: { hint: "to view request" },
+  request: { hint: "to view planning prompt" },
   script: { hint: "to view edit plan" },
   reply: { label: "Model reply", hint: "to view reply" },
   summary: { label: "Context summary", hint: "to view summary" },
@@ -45,8 +45,9 @@ export function plainText(text: string): string {
   return stripVTControlCharacters(text).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
 }
 
-export function requestDetail(guide: string, input: string): CardDetail {
-  return { kind: "request", text: `[SYSTEM]\n${guide}\n\n[USER]\n${input}` };
+export function requestDetail(guide: string, input: string, conversationLength: number): CardDetail {
+  const history = `${conversationLength} ${conversationLength === 1 ? "message" : "messages"} from the current conversation.`;
+  return { kind: "request", text: `[SYSTEM]\n${guide}\n\n[CONVERSATION]\n${history}\n\n[USER]\n${input}` };
 }
 
 export function replyDetail(response: AssistantMessage): CardDetail | undefined {

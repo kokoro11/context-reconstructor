@@ -16,11 +16,11 @@ Run `/reconstruct-ctx` in Pi's terminal to show just the current branch's indexe
 
 While Pi shows **Reconstructing context…**, you can keep typing and submit messages. Pi processes them after reconstruction. Press `Esc` to cancel the reconstruction and continue with the existing context. To switch sessions or branches during `/reconstruct`, cancel it first.
 
-Planning details and results appear as `[reconstruct]` cards in the Pi conversation. Results show edit and summary counts, the estimated token change, and the compression percentage. Use Pi's expand key (`Ctrl+O` by default) to see a planning request, an edit plan, or a rejected reply. The model gets up to three attempts to produce a valid script. Connection failures follow Pi's retry settings. Edits take effect on your next model request.
+Planning details and results appear as `[reconstruct]` cards in the Pi conversation. Results show edit and summary counts, the estimated token change, and the compression percentage. Use Pi's expand key (`Ctrl+O` by default) to see the planning guide and hint, an edit plan, or a rejected reply. Planning cards also show how many messages were reused from the conversation. The model gets up to three attempts to produce a valid script. Connection failures follow Pi's retry settings. Edits take effect on your next model request.
 
 In Pi 1.8.0, `/tree` shows a `[reconstruct]` checkpoint with the estimated token counts before and after each successful reconstruction. Select the checkpoint to continue with those edits, or select an earlier point to continue with the history as it was then. On other Pi versions, look for `[custom: context-reconstructor]` in the tree's **All** filter.
 
-While the extension is loaded, use `/reconstruct` in place of `/compact`. If a provider rejects an over-limit request, reconstruct and retry the prompt.
+While the extension is loaded, use `/reconstruct` in place of `/compact`. Set the trigger early enough to leave room for the planning guide, index, and reply. If they do not fit alongside the conversation, reconstruction stops without applying edits.
 
 ## Configure it
 
@@ -59,7 +59,9 @@ Manual and automatic reconstruction use a separate planning request with prompt 
 
 ## How edits work
 
-For each reconstruction, the model sees roles, estimated token counts, and previews of up to 128 UTF-8 bytes per entry. Each preview uses the fewest bytes needed to express its text on one line. The protected `#0 SYSTEM` row is omitted; other entries keep their indices. Index numbers are temporary and may change after reconstruction. The model submits instructions like these:
+Each planning request starts with the reconstruction guide, then includes the conversation without its usual system instructions or active tool definitions. Past tool calls and results remain in the conversation. The last message contains the edit index. On a retry, that message also contains the previous script, when available, and the error.
+
+The edit index shows roles, estimated token counts, and previews of up to 128 UTF-8 bytes per entry. The protected `#0 SYSTEM` row is omitted; other entries keep their indices. Index numbers are temporary and may change after reconstruction. The model submits instructions like these:
 
 ```text
 #3 start
@@ -86,4 +88,4 @@ Reconstruction summaries are sent as `user` messages wrapped in `<context_summar
 
 You can drop a call, its result, or linked signed thinking separately. The surviving calls and results keep their content and are sent as ordinary history. If that would change an entry before `start`, the draft is rejected and the model is asked to move `start` earlier or keep the exchange intact.
 
-Unlisted entries stay intact unless `drop_all_think` applies. Use `#N op` or `#N~M op` for indexed edits, in ascending order without overlap. Ranges skip protected entries and edit the rest. Edits aimed solely at protected entries and malformed instructions reject the entire draft and request a correction. Skipped edits report the line, target, and reason. Automatic reconstruction also protects the latest user message and applies only edits that reduce the estimated context size.
+Unlisted entries stay intact unless `drop_all_think` applies. Use `#N op` or `#N~M op` for indexed edits, in ascending order without overlap. Ranges skip protected entries and edit the rest. Edits aimed solely at protected entries and malformed instructions reject the entire draft. Skipped edits report the line, target, and reason. Automatic reconstruction also protects the latest user message and applies only edits that reduce the estimated context size.

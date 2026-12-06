@@ -258,7 +258,7 @@ test("malformed instructions reject the whole draft for correction", () => {
   ]) {
     const plan = resolvePlan(`#1 start\n#2 drop\n${invalid}\nsummary>\nDraft only.`, rows);
     assert.ok("reason" in plan, invalid);
-    assert.equal(plan.retry, "format", invalid);
+    assert.equal(plan.retry, true, invalid);
     assert.match(plan.reason, /^Line 3:/, invalid);
   }
 });
@@ -272,7 +272,7 @@ test("drop_all_think must be directly after start and may appear only once", () 
   ]) {
     const plan = resolvePlan(`#2 start\n${body}\nsummary>\nUnapplied summary.`, rows);
     assert.ok("reason" in plan, body);
-    assert.equal(plan.retry, "format");
+    assert.equal(plan.retry, true);
     assert.match(plan.reason, /^Line 3: drop_all_think .*immediately after the start line\./);
   }
 });
@@ -336,7 +336,7 @@ test("the rejection marker discards the entire draft wherever it occurs", () => 
   ]) {
     const result = resolvePlan(script, rows);
     assert.ok("reason" in result, script);
-    assert.equal(result.retry, "rewrite");
+    assert.equal(result.retry, true);
   }
 });
 
@@ -349,7 +349,7 @@ test("out-of-order or overlapping instructions reject the entire draft", () => {
   ]) {
     const plan = resolvePlan(`#1 start\n${first}\n${second}\nsummary>\nUnapplied summary.`, rows);
     assert.ok("reason" in plan);
-    assert.equal(plan.retry, "format");
+    assert.equal(plan.retry, true);
     assert.match(plan.reason, /^Line 3: .* on line 2\. List targets in ascending order without overlap\./);
   }
 });
@@ -364,7 +364,7 @@ test("edits aimed solely at protected entries reject the entire draft", () => {
     "#1 start", "#0 drop", "#2 drop", "#5 truncate :Shorter answer.", "#7~8 drop", "summary>", "Unapplied summary.",
   ].join("\n"), rows);
   assert.deepEqual(plan, {
-    retry: "format",
+    retry: true,
     reason: [
       "Line 2: #0 drop: the entry is protected.",
       "Line 4: #5 truncate: the entry is protected.",
