@@ -5,8 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import type { TranscriptContext } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { SessionManager, type Theme } from "@earendil-works/pi-coding-agent";
-import type { TUI } from "@earendil-works/pi-tui";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { RECORD_TYPE } from "../extensions/context-reconstructor/history.ts";
 import { answerText, fixture, LONG_ANSWER, userText } from "./fixture.ts";
 
@@ -179,40 +178,29 @@ test("manual progress shows the complete model request and the result directly s
   }
 });
 
-test("reconstruct-ctx shows the planner hint without sending it or adding session entries", async () => {
+test("reconstruct-ctx posts an info notice without sending it or adding session entries", async () => {
   const { session, manager, faux, errors } = await fixture(false, undefined, {
     "context-reconstructor": { protectedMessages: ["USER"] },
   });
   try {
-    const shown = new Set<string>();
-    const theme = { fg: (_color: string, text: string) => text, bg: (_color: string, text: string) => text } as Theme;
-    const tui = { terminal: { rows: 7 }, requestRender() {} } as TUI;
-    session.extensionRunner.getUIContext().custom = async (factory) => {
-      let closed: { value: Parameters<Parameters<typeof factory>[3]>[0] } | undefined;
-      const component = await factory(tui, theme, {} as Parameters<typeof factory>[2], (value) => { closed = { value }; });
-      const read = () => component.render(100).slice(0, -1).map((line) => line.trim());
-      const firstPage = read();
-      assert.ok(firstPage.includes("Compaction Hint:"));
-      assert.ok(firstPage.every((line) => !line.includes("Evidence for the planner.")));
-      component.handleInput?.("\x1b[6~"); // Page Down
-      const lastPage = read();
-      assert.ok(lastPage.some((line) => line.includes("Evidence for the planner.")));
-      for (const line of [...firstPage, ...lastPage]) shown.add(line);
-      component.handleInput?.("\x1b"); // Escape
-      assert.ok(closed);
-      return closed.value;
+    let preview = "";
+    const ui = session.extensionRunner.getUIContext();
+    ui.custom = async () => { throw new Error("The preview should not open a dialog."); };
+    ui.notify = (message, type) => {
+      assert.equal(type, "info");
+      preview = message;
     };
     faux.setResponses([
       fauxAssistantMessage("Evidence for the planner."),
       (context) => {
-        assert.equal([...shown].join("\n"), userText(context));
+        assert.equal(preview, userText(context));
         return plan("start #2\nkeep #2");
       },
     ]);
     await session.prompt("initial request");
     const entriesBefore = manager.getEntries().slice();
     await session.prompt("/reconstruct-ctx");
-    assert.ok(shown.has("#1 USER [protected]"));
+    assert.match(preview, /^#1 USER \[protected\]$/m);
     assert.deepEqual(manager.getEntries(), entriesBefore);
     assert.equal(faux.getPendingResponseCount(), 1);
     await session.prompt("/reconstruct");
