@@ -19,7 +19,7 @@ const COMMANDS = `## Available operations
 - \`drop_all_think n\`: Remove every unprotected THINK block above \`n\` tokens at or after the index in \`start #N\`. Use a nonnegative integer for \`n\`. Only the last valid line takes effect. Explicit \`keep\` and quoted \`truncate\` summary replacements take precedence.
 - \`truncate\`: Specify a limit or a quoted replacement. THINK blocks are never truncated by bytes.
   - \`truncate #N n\` or \`truncate #N~M n\`: Retain up to \`n\` UTF-8 bytes from the start of each selected entry. Use a nonnegative integer for \`n\`. For THINK, drop blocks above \`n\` tokens and keep the rest intact.
-  - \`truncate #N "summary"\` or \`truncate #N~M "summary"\`: Replace one entry's content with the supplied text, or replace the editable entries of a range with one SUMMARY at the first editable slot. A single THINK replacement also becomes a SUMMARY. Quote the replacement as a JSON string.
+  - \`truncate #N "summary"\` or \`truncate #N~M "summary"\`: Replace one entry's content with the supplied text, or replace the editable entries of a range with one SUMMARY at the first editable slot. A single THINK replacement also becomes a SUMMARY. Wrap the text in matching single quotes, double quotes, or backticks. Use JSON escapes such as \`\\n\` for a newline and escape the matching quote inside the text with a backslash.
 - \`summary>\`: Optional. Put it on its own line at the end of the editing commands. Everything after it is the appended summary.
 - ${REJECT_FORMAT}`;
 

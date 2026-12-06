@@ -129,6 +129,22 @@ test("quoted truncation replaces a single THINK block with an indexed summary", 
   assert.deepEqual(answer.content, [fauxText("visible answer")]);
 });
 
+test("truncate accepts double quotes, single quotes, and backticks as text delimiters", () => {
+  const rows = indexHistory(history().buildSessionProjection());
+  for (const [literal, text] of [
+    [String.raw`"Verified \"key\".\nNext step."`, 'Verified "key".\nNext step.'],
+    [String.raw`'It\'s "ready".\nC:\\repo'`, 'It\'s "ready".\nC:\\repo'],
+    ['`Use \\`config.json\\` and ${name}.\\nC:\\\\repo`', "Use `config.json` and ${name}.\nC:\\repo"],
+  ]) {
+    const plan = resolveEdits(`start #1\ntruncate #1 ${literal}\ntruncate #5~6 ${literal}`, rows);
+    assert.deepEqual(plan.edits, [
+      [rows[1].key, { text }],
+      [rows[5].key, { text, summary: true }],
+      [rows[6].key, null],
+    ], literal);
+  }
+});
+
 test("range replacements occupy the first slot, and prior summaries can be changed or dropped", () => {
   const session = history();
   const original = session.getLeafId()!;
@@ -185,7 +201,9 @@ test("malformed instructions reject the whole draft for correction", () => {
   const rows = indexHistory(history().buildSessionProjection());
   for (const invalid of [
     "drop_all_think", "drop_all_think -1", "drop_all_think 9007199254740992",
-    "truncate #5", "truncate #3~4", 'truncate #1 "bad\\q"', "truncate #5 -1", "truncate #5 1.5",
+    "truncate #5", "truncate #3~4", 'truncate #1 "bad\\q"', "truncate #1 'bad\\q'",
+    "truncate #1 `bad\\q`", "truncate #1 `mismatched'", "truncate #1 'closed' 'extra'",
+    "truncate #5 -1", "truncate #5 1.5",
     "truncate #5 9007199254740992", "drop #5 10", "drop #5~##6", "not a command", "start #2",
   ]) {
     const plan = resolvePlan(`start #1\ndrop #6\n${invalid}\nsummary>\nDraft only.`, rows);

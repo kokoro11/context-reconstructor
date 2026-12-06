@@ -29,7 +29,7 @@ export const REJECT_MARKER = "<<<fail_current_reconstruct>>>";
 
 const SKIPPED_TARGETS = "Skipped invalid targets, protected entries, or conflicting ranges.";
 const START = /^start[ \t]+#(\d+)$/;
-const EDIT = /^(keep|truncate|drop)[ \t]+#(\d+)(?:[ \t]*~[ \t]*#?(\d+))?(?:[ \t]+(?:("(?:[^"\\]|\\.)*")|(\d+)))?$/;
+const EDIT = /^(keep|truncate|drop)[ \t]+#(\d+)(?:[ \t]*~[ \t]*#?(\d+))?(?:[ \t]+(?:("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`)|(\d+)))?$/;
 const DROP_ALL_THINK = /^drop_all_think[ \t]+(\d+)$/;
 const SCRIPT_OPENING = /^(?:(?:start|keep|truncate|drop)[ \t]+#\d+|summary>$)/;
 
@@ -45,6 +45,16 @@ export function extractTextScript(text: string): string | undefined {
 
 function formatError(line: number, message: string): PlanRejection {
   return { reason: `Line ${line + 1}: ${message}`, retry: "format" };
+}
+
+function decodeReplacement(literal: string): string {
+  const delimiter = literal[0];
+  if (delimiter === '"') return JSON.parse(literal) as string;
+  // Normalize the delimiter and preserve other escapes for JSON to validate.
+  const body = literal.slice(1, -1).replace(/\\.|"/g, (token) =>
+    token === '"' ? '\\"' : token[1] === delimiter ? delimiter : token,
+  );
+  return JSON.parse(`"${body}"`) as string;
 }
 
 export function parseScript(
@@ -103,16 +113,16 @@ export function parseScript(
       instruction = { op, from, to };
     } else if (quoted !== undefined) {
       try {
-        instruction = { op: "replace", from, to, text: JSON.parse(quoted) as string, range: match[3] !== undefined };
+        instruction = { op: "replace", from, to, text: decodeReplacement(quoted), range: match[3] !== undefined };
       } catch {
-        return formatError(i, "The truncate replacement must be a valid JSON string.");
+        return formatError(i, "The truncate replacement contains an invalid escape or control character.");
       }
     } else if (digits !== undefined) {
       const limit = Number(digits);
       if (!Number.isSafeInteger(limit)) return formatError(i, "The truncate limit must be a nonnegative safe integer.");
       instruction = { op: "truncate", from, to, limit };
     } else {
-      return formatError(i, "truncate requires a nonnegative integer or a quoted JSON string.");
+      return formatError(i, "truncate requires a nonnegative integer or quoted text.");
     }
     if (from < start || from > to || to >= rows.length ||
         (op !== "keep" && protectedCount[to + 1] - protectedCount[from] === to - from + 1)) {
