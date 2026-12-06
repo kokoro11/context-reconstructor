@@ -27,7 +27,7 @@ export interface PlanRejection {
 export const REJECT_MARKER = "<<<fail_current_reconstruct>>>";
 
 const START = /^#(\d+)[ \t]+start$/;
-const EDIT = /^#(\d+)(?:~(\d+))?[ \t]+(keep|truncate|drop)(?:[ \t]+(?::([^\r\n]*)|(\d+)))?[ \t]*$/;
+const EDIT = /^#(\d+)(?:~(\d+))?[ \t]+(keep|truncate|drop)(?:[ \t]+(?::([^\r\n]*)|("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`)|(\d+)))?[ \t]*$/;
 const DROP_ALL_THINK = /^drop_all_think[ \t]+(\d+)$/;
 const SCRIPT_OPENING = /^(?:#\d|drop_all_think\b|summary>$)/;
 
@@ -47,6 +47,16 @@ function formatError(line: number, message: string): PlanRejection {
 
 function targetLabel(from: number | string, to: number | string = from): string {
   return from === to ? `#${from}` : `#${from}~${to}`;
+}
+
+function decodeQuotedText(literal: string): string {
+  const delimiter = literal[0];
+  if (delimiter === '"') return JSON.parse(literal) as string;
+  // Convert delimiter escapes to JSON while leaving other escapes for JSON to validate.
+  const body = literal.slice(1, -1).replace(/\\.|"/g, (token) =>
+    token === '"' ? '\\"' : token[1] === delimiter ? delimiter : token,
+  );
+  return JSON.parse(`"${body}"`) as string;
 }
 
 export function parseScript(
@@ -98,21 +108,28 @@ export function parseScript(
     if (START.test(command)) return formatError(i, "The edit plan must have exactly one start line.");
     const match = EDIT.exec(line);
     if (!match) return formatError(i, "Expected a valid keep, drop, truncate, drop_all_think, or summary> instruction.");
-    const [, firstIndex, lastIndex, op, text, digits] = match;
+    const [, firstIndex, lastIndex, op, text, quoted, digits] = match;
     const from = Number(firstIndex);
     const to = lastIndex === undefined ? from : Number(lastIndex);
     let instruction: Instruction;
     if (op === "keep" || op === "drop") {
-      if (text !== undefined || digits !== undefined) return formatError(i, `${op} takes no argument after the operation.`);
+      if (text !== undefined || quoted !== undefined || digits !== undefined) {
+        return formatError(i, `${op} takes no argument after the operation.`);
+      }
       instruction = { op, from, to, line: i };
-    } else if (text !== undefined) {
-      instruction = { op: "replace", from, to, line: i, text, range: lastIndex !== undefined };
+    } else if (text !== undefined || quoted !== undefined) {
+      try {
+        const replacement = text ?? decodeQuotedText(quoted!);
+        instruction = { op: "replace", from, to, line: i, text: replacement, range: lastIndex !== undefined };
+      } catch {
+        return formatError(i, "The quoted replacement contains an invalid escape or control character.");
+      }
     } else if (digits !== undefined) {
       const limit = Number(digits);
       if (!Number.isSafeInteger(limit)) return formatError(i, "The truncate limit must be a nonnegative safe integer.");
       instruction = { op: "truncate", from, to, line: i, limit };
     } else {
-      return formatError(i, "truncate requires a nonnegative integer or text starting with a colon.");
+      return formatError(i, "truncate requires a nonnegative integer, quoted text, or :text.");
     }
     if (from > to) return formatError(i, `${targetLabel(firstIndex, lastIndex)} starts after it ends.`);
     if (previous && from <= previous.to) {

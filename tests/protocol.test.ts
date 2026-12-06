@@ -30,23 +30,26 @@ function resolveEdits(script: string, rows: readonly Row[]) {
   return result.record;
 }
 
-test("the compaction hint omits #0 and previews only the first line without escapes", () => {
+test("the compaction hint omits #0 and quotes previews using the fewest escapes", () => {
   const session = SessionManager.inMemory(process.cwd());
-  const firstLine = '"a" \'b\' `c` at C:\\work';
   session.appendMessage({ role: "system", content: "first instructions", timestamp: 1 });
   for (const content of [
     "Plain text",
-    `${firstLine}\r\n#0 drop`,
+    'Open "config.json" at C:\\work\r\nThen retry.',
+    'He said "don\'t".',
+    '"a" \'b\' `c`',
     "Trailing spaces  ",
   ]) session.appendMessage({ role: "user", content, timestamp: 2 });
   session.appendMessage({ role: "system", content: "updated instructions", timestamp: 3 });
   const hint = compressionHint(indexHistory(session.buildSessionProjection()), 1024);
   assert.ok(hint);
   assert.deepEqual(hint.replace(/\[\d+ tok\]/g, "[tokens]").split("\n"), [
-    "#1 USER [tokens] :Plain text",
-    `#2 USER [tokens] :${firstLine}...`,
-    "#3 USER [tokens] :Trailing spaces  ",
-    "#4 SYSTEM [protected]",
+    '#1 USER [tokens] "Plain text"',
+    String.raw`#2 USER [tokens] 'Open "config.json" at C:\\work\r\nThen retry.'`,
+    "#3 USER [tokens] `He said \"don't\".`",
+    '#4 USER [tokens] "\\"a\\" \'b\' `c`"',
+    '#5 USER [tokens] "Trailing spaces  "',
+    "#6 SYSTEM [protected]",
   ]);
 });
 
@@ -161,6 +164,23 @@ test("truncate takes all text after the colon up to the end of the line, includi
   ]);
 });
 
+test("quoted and colon replacements can appear in the same script", () => {
+  const rows = indexHistory(history().buildSessionProjection());
+  for (const [literal, text] of [
+    [String.raw`"Verified \"key\".\nNext step."`, 'Verified "key".\nNext step.'],
+    [String.raw`'It\'s "ready".\nC:\\repo'`, 'It\'s "ready".\nC:\\repo'],
+    ['`Use \\`config.json\\` and ${name}.\\nC:\\\\repo`', "Use `config.json` and ${name}.\nC:\\repo"],
+    ['""', ""], ["''", ""], ["``", ""],
+  ]) {
+    const plan = resolveEdits(`#1 start\n#1 truncate :C:\\repo\n#5~6 truncate ${literal}`, rows);
+    assert.deepEqual(plan.edits, [
+      [rows[1].key, { text: "C:\\repo" }],
+      [rows[5].key, { text, summary: true }],
+      [rows[6].key, null],
+    ], literal);
+  }
+});
+
 test("range replacements occupy the first slot, and prior summaries can be changed or dropped", () => {
   const session = history();
   const original = session.getLeafId()!;
@@ -217,7 +237,7 @@ test("malformed instructions reject the whole draft for correction", () => {
   const rows = indexHistory(history().buildSessionProjection());
   for (const invalid of [
     "drop_all_think", "drop_all_think -1", "drop_all_think 9007199254740992",
-    "#5 truncate", '#5 truncate "old format"', "#5 truncate -1", "#5 truncate 1.5",
+    "#5 truncate", String.raw`#5 truncate "bad\q"`, '#5 truncate "unclosed', "#5 truncate -1", "#5 truncate 1.5",
     "#5 truncate 9007199254740992", "#5 drop 10", "#5~#6 drop", "#6~5 drop",
     "drop #5", "not a command", "#2 start",
   ]) {

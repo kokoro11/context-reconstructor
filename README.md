@@ -57,7 +57,7 @@ Manual and automatic reconstruction use a separate planning request with prompt 
 
 ## How edits work
 
-For each reconstruction, the model sees roles, estimated token counts, and previews of up to 128 UTF-8 bytes from the first line of each entry. Previews start with a colon and use no escapes. The protected `#0 SYSTEM` row is omitted; other entries keep their indices. Index numbers are temporary and may change after reconstruction. The model submits instructions like these:
+For each reconstruction, the model sees roles, estimated token counts, and quoted previews of up to 128 UTF-8 bytes per entry. The protected `#0 SYSTEM` row is omitted; other entries keep their indices. Index numbers are temporary and may change after reconstruction. The model submits instructions like these:
 
 ```text
 #3 start
@@ -75,7 +75,7 @@ The model replies with the Edit-Script as plain text. The extension validates it
 - `#N start` preserves every earlier entry exactly, giving the provider a stable prefix for prompt caching.
 - `keep` retains the original entry, and `drop` removes the selected entries.
 - `drop_all_think n` is optional and may appear once, immediately after `start`. It removes unprotected `THINK` blocks above `n` tokens from the start index onward. Use a nonnegative integer. `keep` and text replacements take precedence.
-- `truncate` takes a nonnegative integer or `:text`. A number sets the UTF-8 byte limit per entry, excluding the truncation marker. Text after `:` runs to the end of the line, with quotes and backslashes taken literally. It replaces one entry or replaces a range's editable entries with one summary at the first editable slot.
+- `truncate` takes a nonnegative integer, `:text`, or text in matching single quotes, double quotes, or backticks. A number sets the UTF-8 byte limit per entry, excluding the truncation marker. `:text` runs to the end of the line and takes quotes and backslashes literally. Quoted strings accept escapes such as `\n` for a newline. Text replaces one entry or replaces a range's editable entries with one summary at the first editable slot.
 - `THINK` entries stay whole. Numeric `truncate` drops a `THINK` entry when its indexed token count exceeds the specified limit. Text replacement turns even a single `THINK` entry into a `SUMMARY`. An opaque `THINK` entry shows a preview only if the provider supplies readable text.
 - `summary>` appends a multiline summary. Previous summaries appear in the next index and can be edited again.
 - `<<<fail_current_reconstruct>>>` anywhere in the script, including in a replacement or summary, rejects the entire draft and asks for a fresh plan with the history index.

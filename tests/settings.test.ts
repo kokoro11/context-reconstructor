@@ -25,7 +25,7 @@ test("the default trigger uses the model's reserve and leaves recent assistant e
         return fauxAssistantMessage(newest);
       },
       (context) => {
-        assert.match(userText(context), /^#4 ASSISTANT \[\d+ tok\] :Recent evidence/m);
+        assert.match(userText(context), /^#4 ASSISTANT \[\d+ tok\] "Recent evidence/m);
         return fauxAssistantMessage("#4 start\n#4 drop");
       },
       (context) => {
@@ -59,7 +59,7 @@ for (const trigger of [
         fauxAssistantMessage(LONG_ANSWER),
         (context) => {
           assert.ok(userText(context).startsWith("Compaction Hint:\n"));
-          assert.match(userText(context), /^#1 USER \[protected\] :first request$/m);
+          assert.match(userText(context), /^#1 USER \[protected\] "first request"$/m);
           return fauxAssistantMessage('#2 start\n#2 truncate :evidence');
         },
         (context) => { outgoing = context; return fauxAssistantMessage("continued"); },
@@ -183,11 +183,11 @@ test("manual reconstruction protects configured roles and both entries for the n
     assert.deepEqual(results.map((message) => message.toolName), ["lookup"]);
     const lines = hint.split("\n");
     for (const row of [
-      "#1 USER [protected] :Keep the request.",
-      "#3 TOOLCALL [protected] :lookup {}",
-      `#5 TOOLRESULT [protected] :${contentText(results[0].content)}`,
-      "#7 ASSISTANT [protected] :Keep the answer.",
-      "#8 SUMMARY [protected] :Keep the summary.",
+      '#1 USER [protected] "Keep the request."',
+      '#3 TOOLCALL [protected] "lookup {}"',
+      `#5 TOOLRESULT [protected] ${JSON.stringify(contentText(results[0].content))}`,
+      '#7 ASSISTANT [protected] "Keep the answer."',
+      '#8 SUMMARY [protected] "Keep the summary."',
     ]) {
       assert.ok(lines.includes(row), hint);
     }

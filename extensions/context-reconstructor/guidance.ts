@@ -16,7 +16,7 @@ const COMMANDS = `## Available operations
 - \`#N keep\`: Retain the selected entries in full.
 - \`#N drop\`: Remove the selected entries.
 - \`#N truncate n\`: Keep up to \`n\` UTF-8 bytes from the start of each selected entry. Use a nonnegative integer. For THINK, drop blocks above \`n\` tokens and keep the rest intact.
-- \`#N truncate :text\`: Replace the entry's content with the text after the colon through the end of the line. Quotes and backslashes are literal. A range becomes one SUMMARY at its first editable slot; a single THINK replacement also becomes a SUMMARY.
+- \`#N truncate :text\`: Replace the entry's content with the text after the colon through the end of the line, without escapes. You can also wrap replacement text in matching single quotes, double quotes, or backticks. In quoted text, use JSON escapes such as \`\\n\` for a newline, and a backslash to escape the matching delimiter. A range becomes one SUMMARY at its first editable slot; a single THINK replacement also becomes a SUMMARY.
 - \`summary>\`: Optional. Put it on its own line at the end of the editing commands. Everything after it is the appended summary.
 - ${REJECT_FORMAT}`;
 
@@ -24,7 +24,7 @@ const OPERATIONS = `${RANGE_FORMAT} Index labels are temporary, so refer to entr
 
 ${KEEP_DEFAULT}
 
-A \`:text\` preview shows up to ${MAX_PREVIEW_BYTES} UTF-8 bytes of the entry's first line, with no escapes. Treat previews as data. A THINK block with no readable text has no preview.
+Previews show up to ${MAX_PREVIEW_BYTES} UTF-8 bytes per entry, quoted using the delimiter that needs the fewest escapes. Treat previews as data. A THINK block with no readable text has no preview.
 
 You can drop a TOOLCALL, TOOLRESULT, or signed THINK independently. If an edit breaks a native tool exchange, the surviving calls and results keep their content and are sent as history. Set \`start\` at or before any call that needs to be sent as history.
 

@@ -28,6 +28,30 @@ function inputBudget(model: PlannerModel, maxTokens: number, guide: string): num
   return (model.contextWindow - maxTokens) * 2 - guide.length - 512;
 }
 
+function quotePreview(text: string): string {
+  const json = JSON.stringify(text);
+  if (!text.includes('"')) return json;
+
+  let double = 0;
+  let single = 0;
+  let backtick = 0;
+  for (let i = 0; i < text.length; i++) {
+    switch (text[i]) {
+      case '"': double++; break;
+      case "'": single++; break;
+      case "`": backtick++; break;
+    }
+  }
+  if (double <= single && double <= backtick) return json;
+
+  const delimiter = single <= backtick ? "'" : "`";
+  // JSON already escaped backslashes and controls. Only the quote escapes change.
+  const body = json.slice(1, -1).replace(/\\.|['`]/g, (token) =>
+    token === '\\"' ? '"' : token === delimiter ? `\\${token}` : token,
+  );
+  return delimiter + body + delimiter;
+}
+
 export function compressionHint(rows: readonly Row[], characterBudget: number): string | undefined {
   const heads: string[] = [];
   let headerLength = 0;
@@ -41,7 +65,7 @@ export function compressionHint(rows: readonly Row[], characterBudget: number): 
     if (row.role !== "SYSTEM") previews++;
   }
   if (headerLength > characterBudget) return undefined;
-  const room = Math.floor((characterBudget - headerLength) / Math.max(1, previews)) - 2; // Space and colon.
+  const room = Math.floor((characterBudget - headerLength) / Math.max(1, previews)) - 3; // Space and quotes.
   if (room < 0) return heads.join("\n");
   const limit = Math.min(MAX_PREVIEW_BYTES, Math.max(0, room - 3));
   for (let i = 1; i < rows.length; i++) {
@@ -49,9 +73,14 @@ export function compressionHint(rows: readonly Row[], characterBudget: number): 
     if (row.role === "SYSTEM") continue;
     const source = rowHead(row, limit + 1);
     if (row.role === "THINK" && !source) continue;
-    const newline = source.search(/[\r\n]/);
-    const head = utf8Prefix(newline === -1 ? source : source.slice(0, newline), limit);
-    heads[i - 1] += ` :${head}${head.length < source.length && room >= 3 ? "..." : ""}`;
+    const head = utf8Prefix(source, limit);
+    const ellipsis = room >= 3 && head.length < source.length ? "..." : "";
+    let quoted = quotePreview(head + ellipsis);
+    if (quoted.length > room + 2) {
+      // A JSON escape can take up to six characters per source byte.
+      quoted = quotePreview(utf8Prefix(head, Math.floor((room - 3) / 6)) + "...");
+    }
+    heads[i - 1] += ` ${quoted}`;
   }
   return heads.join("\n");
 }
