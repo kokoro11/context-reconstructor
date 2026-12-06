@@ -169,7 +169,7 @@ test("manual reconstruction protects configured roles and both entries for the n
       (context) => {
         hint = userText(context);
         return fauxAssistantMessage(fauxToolCall("reconstruct", {
-          input: "start #1\ndrop #1~2\ndrop #3\ndrop #4\ntruncate #5 0\ndrop #6\ndrop #7~8",
+          input: "start #1\ndrop #1~8",
         }));
       },
       (context) => { outgoing = context; return fauxAssistantMessage("continued"); },
@@ -177,7 +177,7 @@ test("manual reconstruction protects configured roles and both entries for the n
     await session.prompt("Keep the request.");
     await session.prompt("/reconstruct");
     await session.prompt("/reconstruct");
-    assert.match(chat.at(-1) ?? "", /Context partially reconstructed/);
+    assert.match(chat.at(-1) ?? "", /Context reconstructed: 3 entries edited\./);
     await session.prompt("Continue.");
     assert.equal(userText(outgoing),
       'Keep the request.\n<context_summary_message role="summary">\nKeep the summary.\n</context_summary_message>\nContinue.');

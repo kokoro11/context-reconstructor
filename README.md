@@ -75,7 +75,7 @@ On providers that support freeform tools, the model sends the script as raw text
 - `start` preserves every earlier entry exactly, giving the provider a stable prefix for prompt caching.
 - `keep` retains the original entry, and `drop` removes the selected entries.
 - `drop_all_think n` removes unprotected `THINK` blocks above `n` tokens from the `start` index onward. Use a nonnegative integer. Only the last valid line takes effect. `keep` and quoted summary replacements take precedence.
-- `truncate` requires a nonnegative integer or quoted text. A number sets the UTF-8 byte limit for each entry, excluding the truncation marker. Quoted text replaces one entry or turns a whole range into one summary.
+- `truncate` requires a nonnegative integer or quoted text. A number sets the UTF-8 byte limit for each entry, excluding the truncation marker. Quoted text replaces one entry or replaces a range's editable entries with one summary at the first editable slot.
 - `THINK` entries stay whole. Numeric `truncate` drops a `THINK` entry when its indexed token count exceeds the specified limit, including within a range. Quoted `truncate` replaces even a single `THINK` entry with a `SUMMARY`. An opaque `THINK` entry shows a preview only if the provider supplies readable text.
 - `summary>` appends a multiline summary. Previous summaries appear in the next index and can be edited again.
 - `<<<fail_current_reconstruct>>>` anywhere in the script, including in a replacement or summary, rejects the entire draft and asks for a fresh plan with the history index.
@@ -84,4 +84,4 @@ Reconstruction summaries are sent as `user` messages wrapped in `<context_summar
 
 You can drop a call, its result, or linked signed thinking separately. The surviving calls and results keep their content and are sent as ordinary history. If that would change an entry before `start`, the draft is rejected and the model is asked to move `start` earlier or keep the exchange intact.
 
-Unlisted entries stay intact unless `drop_all_think` applies. A malformed instruction rejects the draft for correction. Edits targeting protected or out-of-range entries, or overlapping another edit, are skipped and reported. The automatic isolated planner also protects the latest user message and applies only edits that reduce the estimated context size.
+Unlisted entries stay intact unless `drop_all_think` applies. Ranges skip protected entries and edit the rest. Edits aimed only at protected entries, edits with out-of-range targets, and overlapping edits are skipped and reported. A malformed instruction rejects the draft for correction. The automatic isolated planner also protects the latest user message and applies only edits that reduce the estimated context size.

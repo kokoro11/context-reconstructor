@@ -42,13 +42,16 @@ export function resolvePlan(
     dropThinkingBefore(from);
     next = to + 1;
     if (op === "keep") continue;
+    let replaced = false;
     for (let i = from; i <= to; i++) {
       const row = rows[i];
-      if (op === "drop" || (op === "replace" && i !== from)) {
+      if (row.protected) continue;
+      if (op === "drop" || (op === "replace" && replaced)) {
         edits.set(row.key, null);
       } else if (op === "replace") {
         const { text, range } = instruction;
         edits.set(row.key, range || row.role === "SUMMARY" || row.role === "THINK" ? { text, summary: true } : { text });
+        replaced = true;
       } else if (row.role === "THINK") {
         if (rowTokens(row) > Math.min(instruction.limit, dropThinkLimit ?? instruction.limit)) edits.set(row.key, null);
       } else {

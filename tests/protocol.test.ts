@@ -148,6 +148,39 @@ test("range replacements occupy the first slot, and prior summaries can be chang
   assert.equal(indexHistory(session.buildSessionProjection())?.some((row) => row.role === "SUMMARY"), false);
 });
 
+test("drop and truncate ranges leave protected entries in order", () => {
+  const session = SessionManager.inMemory(process.cwd());
+  session.appendMessage({ role: "system", timestamp: 1, content: "first instructions" });
+  session.appendMessage({ role: "user", timestamp: 2, content: "original request" });
+  session.appendMessage({ role: "system", timestamp: 3, content: "updated instructions" });
+  session.appendMessage(fauxAssistantMessage("original answer"));
+  const rows = indexHistory(session.buildSessionProjection());
+  const apply = (instruction: string) => {
+    const record = resolveEdits(`start #0\n${instruction}`, rows);
+    assert.equal(record.warning, undefined);
+    return renderHistory(rows, { changes: new Map(record.edits) });
+  };
+
+  assert.deepEqual(apply("drop #0~3"), [rows[0].message, rows[2].message]);
+
+  const [system, user, update, assistant] = apply("truncate #0~3 4");
+  assert.equal(system, rows[0].message);
+  assert.equal(user.role, "user");
+  assert.equal(user.content, "orig...[TRUNCATED]");
+  assert.equal(update, rows[2].message);
+  assert.equal(assistant.role, "assistant");
+  assert.deepEqual(assistant.content, [fauxText("orig...[TRUNCATED]")]);
+
+  const replaced = apply('truncate #0~3 "The request was answered."');
+  assert.equal(replaced.length, 3);
+  assert.equal(replaced[0], rows[0].message);
+  assert.equal(replaced[1].role, "user");
+  assert.deepEqual(replaced[1].content, [
+    fauxText('<context_summary_message role="summary">\nThe request was answered.\n</context_summary_message>'),
+  ]);
+  assert.equal(replaced[2], rows[2].message);
+});
+
 test("malformed instructions reject the whole draft for correction", () => {
   const rows = indexHistory(history().buildSessionProjection());
   for (const invalid of [
@@ -233,7 +266,7 @@ test("conflicting, protected, and out-of-range directives are reported and skipp
   session.appendMessage({ role: "system", timestamp: 7, content: "updated tool instructions" });
   const rows = indexHistory(session.buildSessionProjection())!;
   const script = [
-    "start #0", "drop #0~1", "drop #3~2", "drop #5", "keep #5 ~ #6",
+    "start #0", "drop #0", "drop #3~2", "drop #5", "keep #5 ~ #6",
     "drop #6~7", "drop #99999999999999999999", "drop #2",
   ].join("\r\n");
   const plan = resolveEdits(script, rows);

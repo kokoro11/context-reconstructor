@@ -115,7 +115,7 @@ export function parseScript(
       return formatError(i, "truncate requires a nonnegative integer or a quoted JSON string.");
     }
     if (from < start || from > to || to >= rows.length ||
-        (op !== "keep" && protectedCount[to + 1] !== protectedCount[from])) {
+        (op !== "keep" && protectedCount[to + 1] - protectedCount[from] === to - from + 1)) {
       skipped ??= SKIPPED_TARGETS;
     } else {
       candidates.push(instruction);

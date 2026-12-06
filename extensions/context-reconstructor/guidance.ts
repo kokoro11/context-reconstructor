@@ -5,7 +5,7 @@ import { REJECT_MARKER } from "./script.ts";
 export const MAX_PREVIEW_BYTES = 128;
 export const COMPACTION_HINT = "This is not a user message! You should reconstruct now.\nCompaction Hint:\n";
 const SUBMIT = `Send the Edit-Script as the raw text input of one \`reconstruct\` tool call. If the tool takes JSON arguments, put that text in \`input\`. If tools are unavailable, reply with the script alone.`;
-const RANGE_FORMAT = `Ranges are inclusive. Write \`#N~M\`. Use disjoint ranges and list indexed edits in ascending order where possible.`;
+const RANGE_FORMAT = `Ranges are inclusive. Write \`#N~M\`. Skip \`[protected]\` entries within each range and apply the edit to the rest. Use disjoint ranges and list indexed edits in ascending order where possible.`;
 const START_FORMAT = `\`start #N\` must be the first line and appear once. Entries #0 through #(N-1) stay byte-for-byte unchanged.`;
 const KEEP_DEFAULT = `Unlisted entries default to \`keep\`. Use \`drop\` to remove specific entries. Adding \`summary>\` alone leaves the original entries in place. Only \`drop_all_think\` can remove unlisted entries.`;
 const REJECT_FORMAT = `\`${REJECT_MARKER}\`: Include it anywhere in the script to reject the entire draft and ask for a fresh one.`;
@@ -19,11 +19,11 @@ const COMMANDS = `## Available operations
 - \`drop_all_think n\`: Remove every unprotected THINK block above \`n\` tokens at or after the index in \`start #N\`. Use a nonnegative integer for \`n\`. Only the last valid line takes effect. Explicit \`keep\` and quoted \`truncate\` summary replacements take precedence.
 - \`truncate\`: Specify a limit or a quoted replacement. THINK blocks are never truncated by bytes.
   - \`truncate #N n\` or \`truncate #N~M n\`: Retain up to \`n\` UTF-8 bytes from the start of each selected entry. Use a nonnegative integer for \`n\`. For THINK, drop blocks above \`n\` tokens and keep the rest intact.
-  - \`truncate #N "summary"\` or \`truncate #N~M "summary"\`: Replace one entry's content with the supplied text, or replace a range with one SUMMARY. A single THINK replacement also becomes a SUMMARY. Quote the replacement as a JSON string.
+  - \`truncate #N "summary"\` or \`truncate #N~M "summary"\`: Replace one entry's content with the supplied text, or replace the editable entries of a range with one SUMMARY at the first editable slot. A single THINK replacement also becomes a SUMMARY. Quote the replacement as a JSON string.
 - \`summary>\`: Optional. Put it on its own line at the end of the editing commands. Everything after it is the appended summary.
 - ${REJECT_FORMAT}`;
 
-const OPERATIONS = `${RANGE_FORMAT} Entries marked \`[protected]\` stay unchanged. Index labels are temporary, so refer to entries by their content in summaries and replacements.
+const OPERATIONS = `${RANGE_FORMAT} Index labels are temporary, so refer to entries by their content in summaries and replacements.
 
 ${KEEP_DEFAULT}
 
