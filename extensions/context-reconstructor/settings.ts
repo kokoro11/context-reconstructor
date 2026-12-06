@@ -8,6 +8,7 @@ type Trigger =
 
 export interface ReconstructorSettings {
   trigger: Trigger;
+  noMidRunTrigger: boolean;
   toolMode: boolean;
   summaryGuide?: string;
   protectedMessages: ReadonlySet<string>;
@@ -15,6 +16,7 @@ export interface ReconstructorSettings {
 
 export const DEFAULT_SETTINGS: ReconstructorSettings = {
   trigger: { type: "default" },
+  noMidRunTrigger: true,
   toolMode: false,
   protectedMessages: new Set(),
 };
@@ -59,6 +61,8 @@ export function readSettings(pi: ExtensionAPI, warn: (message: string) => void):
   const settings = { ...DEFAULT_SETTINGS };
   if (raw !== undefined && !isObject(raw)) warn("context-reconstructor must be an object. Using extension defaults.");
   if (isObject(raw)) {
+    if (typeof raw.noMidRunTrigger === "boolean") settings.noMidRunTrigger = raw.noMidRunTrigger;
+    else if (raw.noMidRunTrigger !== undefined) warn("context-reconstructor.noMidRunTrigger must be a boolean. Automatic checks wait for run boundaries.");
     if (typeof raw.toolMode === "boolean") settings.toolMode = raw.toolMode;
     else if (raw.toolMode !== undefined) warn("context-reconstructor.toolMode must be a boolean. Tool mode is off.");
     if (typeof raw.summaryGuide === "string") settings.summaryGuide = raw.summaryGuide;

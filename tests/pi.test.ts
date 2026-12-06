@@ -51,11 +51,10 @@ test("automatic reconstruction replaces a rejected draft before sending the edit
     assert.equal(faux.getPendingResponseCount(), 0);
     const hint = userText(requests[1]);
     assert.match(hint, /#0 SYSTEM \[protected\]/);
-    assert.match(hint, /#1 USER \[\d+ tok\] "original request"/);
+    assert.match(hint, /^#1 USER \[protected\]$/m);
     const preview = /^#2 ASSISTANT \[\d+ tok\] (".*")$/m.exec(hint)?.[1];
     assert.ok(preview);
     assert.equal(JSON.parse(preview), "large evidence " + "🦉".repeat(28) + "...");
-    assert.match(hint, /#3 USER \[protected\]/);
     assert.deepEqual(requests[1].messages[0].role, "system");
     const rewrite = userText(requests[2]);
     assert.match(rewrite, /write a new edit-script from scratch/i);
@@ -64,7 +63,7 @@ test("automatic reconstruction replaces a rejected draft before sending the edit
     assert.deepEqual(requests[3].messages.slice(0, 2), requests[0].messages.slice(0, 2));
     assert.equal(answerText(requests[3]), "short evidence");
     assert.equal(userText(requests[3]),
-      'original request\nnew prompt\n<context_summary_message role="summary">\nimportant fact\n</context_summary_message>');
+      'original request\n<context_summary_message role="summary">\nimportant fact\n</context_summary_message>\nnew prompt');
     assert.equal(requests[3].messages.some((m) => m.role === "assistant" && m.stopReason === "toolUse"), false);
     assert.equal(manager.getBranch().some((entry) => entry.type === "compaction"), false);
     assert.ok(chat.some((line) => /asking for a new plan/i.test(line)));
@@ -89,8 +88,8 @@ test("inline and tail summaries are sent as separate user messages in place", as
     assert.equal(userText(outgoing), [
       "Initial request.",
       '<context_summary_message role="summary">\nInline summary.\n</context_summary_message>',
-      "Continue.",
       '<context_summary_message role="summary">\nTail summary.\n</context_summary_message>',
+      "Continue.",
     ].join("\n"));
     assert.equal(answerText(outgoing), "Keep the answer.");
     assert.deepEqual(outgoing.messages.map((message) => message.role),

@@ -5,6 +5,7 @@ import { getCurrentSystemMessage, type TranscriptContext } from "@earendil-works
 import {
   calculateContextTokens,
   estimateTokens,
+  type AgentBeforeSettleEvent,
   type ExtensionAPI,
   type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
@@ -70,6 +71,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
   let editTime: number | undefined;
   let active: AbortController | undefined;
   let shuttingDown = false;
+  let firstUserRequest = false;
   let lastAttempt: { message: string; model: ExtensionContext["model"] } | undefined;
   let settings = DEFAULT_SETTINGS;
   let toolMode: ReturnType<typeof registerToolMode> | undefined;
@@ -78,8 +80,37 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
   function clearRun(): void {
     active?.abort();
     active = undefined;
+    firstUserRequest = false;
     lastAttempt = undefined;
     toolMode?.setRequest();
+  }
+
+  async function tryAutomatic(rows: Row[], ctx: ExtensionContext, estimate: number): Promise<boolean> {
+    const latest = rows.findLast((row) => row.role !== "SYSTEM")?.key;
+    if (active || !latest || (lastAttempt?.message === latest && lastAttempt.model === ctx.model)) return false;
+    lastAttempt = { message: latest, model: ctx.model };
+    const currentUser = rows.findLast((row) => row.role === "USER");
+    if (currentUser) currentUser.protected = true;
+    const result = await reconstruct(rows, ctx, "", estimate);
+    if (result.status === "failed" && !shuttingDown) notice(`Reconstruction failed: ${result.reason}`, "error", result.detail);
+    return result.status === "applied";
+  }
+
+  async function afterAssistant(event: AgentBeforeSettleEvent, ctx: ExtensionContext): Promise<void> {
+    const { context, outcome } = event;
+    if (outcome !== "completed" || event.continue || context.pendingMessages.length || active) return;
+    const trigger = threshold(settings.trigger, pi, ctx.model);
+    if (trigger === Infinity) return;
+    const { contextMessages: messages, contextEntries: entries } = context;
+    const usage = recentUsage(messages, ctx.model, editTime ?? 0);
+    const originalEstimate = editTime === undefined ? contextTokens(messages) : 0;
+    if (editTime === undefined && Math.max(usage, originalEstimate) <= trigger) return;
+    const rows = event.entries.length
+      ? indexHistory(ctx.sessionManager.buildSessionProjection(), messages)
+      : indexHistory({ messages, entries });
+    if (!rows) return;
+    const estimate = editTime === undefined ? originalEstimate : contextTokens(renderHistory(rows));
+    if (Math.max(usage, estimate) > trigger) await tryAutomatic(rows, ctx, estimate);
   }
 
   function save(record: RecordData, script?: string): void {
@@ -171,9 +202,12 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     if (settings.toolMode) {
       toolMode = registerToolMode(pi, save);
       toolGuide = editGuide(settings.summaryGuide, true);
+    } else if (settings.noMidRunTrigger && settings.trigger.type !== "never") {
+      pi.on("agent_before_settle", afterAssistant);
     }
   });
   pi.on("before_agent_start", (event) => {
+    firstUserRequest = event.messageType === "user";
     if (toolMode && event.systemPromptOptions.selectedTools.includes(RECONSTRUCT_TOOL)) {
       event.systemPromptOptions.sections[RECORD_TYPE] = toolGuide;
     }
@@ -207,7 +241,11 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
   });
 
   pi.on("context_with_system", async (event, ctx) => {
-    const trigger = threshold(settings.trigger, pi, ctx.model);
+    // A submitted user prompt permits one check. Tool turns and retries still
+    // get the edited history, but never rearm the check.
+    const mayTrigger = !settings.noMidRunTrigger || firstUserRequest;
+    firstUserRequest = false;
+    const trigger = mayTrigger ? threshold(settings.trigger, pi, ctx.model) : Infinity;
     const hasEdits = editTime !== undefined;
     if (!toolMode && !hasEdits && (active || trigger === Infinity)) return;
     const usage = trigger === Infinity ? 0 : recentUsage(event.messages, ctx.model, editTime ?? 0);
@@ -238,20 +276,12 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
       }
       return hasEdits ? { messages } : undefined;
     }
-    const latest = rows.findLast((row) => row.role !== "SYSTEM")?.key;
-    if (!active && latest && Math.max(usage, estimate) > trigger &&
-        (lastAttempt?.message !== latest || lastAttempt.model !== ctx.model)) {
-      lastAttempt = { message: latest, model: ctx.model };
-      const currentUser = rows.findLast((row) => row.role === "USER");
-      if (currentUser) currentUser.protected = true;
-      const result = await reconstruct(rows, ctx, "", estimate);
-      if (result.status === "failed" && !shuttingDown) notice(`Reconstruction failed: ${result.reason}`, "error", result.detail);
-      if (result.status === "applied") {
-        const updated = indexHistory(ctx.sessionManager.buildSessionProjection(), event.messages);
-        if (updated) {
-          lastAttempt = { message: updated.findLast((row) => row.role !== "SYSTEM")?.key ?? latest, model: ctx.model };
-          return { messages: renderHistory(updated) };
-        }
+    if (Math.max(usage, estimate) > trigger && await tryAutomatic(rows, ctx, estimate)) {
+      const updated = indexHistory(ctx.sessionManager.buildSessionProjection(), event.messages);
+      if (updated) {
+        const message = updated.findLast((row) => row.role !== "SYSTEM")?.key;
+        if (message) lastAttempt = { message, model: ctx.model };
+        return { messages: renderHistory(updated) };
       }
     }
     return hasEdits ? { messages } : undefined;

@@ -82,9 +82,11 @@ function onlyThinkingIndex(content: readonly AssistantBlock[]): number {
   return index;
 }
 
-export function indexHistory(projection: SessionProjection): Row[];
-export function indexHistory(projection: SessionProjection, request: readonly AgentMessage[]): Row[] | undefined;
-export function indexHistory(projection: SessionProjection, request?: readonly AgentMessage[]): Row[] | undefined {
+type HistoryProjection = Pick<SessionProjection, "entries" | "messages">;
+
+export function indexHistory(projection: HistoryProjection): Row[];
+export function indexHistory(projection: HistoryProjection, request: readonly AgentMessage[]): Row[] | undefined;
+export function indexHistory(projection: HistoryProjection, request?: readonly AgentMessage[]): Row[] | undefined {
   // An earlier extension may have altered the transcript. A positional index is
   // safe to use only when it still corresponds exactly to Pi's session projection.
   if (request && !isDeepStrictEqual(request, projection.messages)) return undefined;

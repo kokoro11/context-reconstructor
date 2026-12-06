@@ -24,6 +24,7 @@ Add a `context-reconstructor` object to your Pi `settings.json` or the project's
 {
   "context-reconstructor": {
     "trigger": { "type": "context-threshold", "value": 80 },
+    "noMidRunTrigger": true,
     "summaryGuide": "Record open decisions and the next concrete step.",
     "protectedMessages": ["USER", "ASSISTANT", "SUMMARY", "TOOL:read"],
     "toolMode": true
@@ -31,7 +32,7 @@ Add a `context-reconstructor` object to your Pi `settings.json` or the project's
 }
 ```
 
-Pi checks the estimated context size before each model request. The trigger selects the point above which reconstruction is requested:
+The trigger sets the context size above which reconstruction is requested:
 
 | `trigger.type` | `trigger.value` |
 | --- | --- |
@@ -42,6 +43,8 @@ Pi checks the estimated context size before each model request. The trigger sele
 | `never` | Omit. Disable automatic runs and reminders. `/reconstruct` still works. |
 
 `default` is used if you omit `trigger`. The CLI flag `--reconstruct-threshold 80000` overrides the threshold unless the trigger is `never`.
+
+`noMidRunTrigger` defaults to `true` for every trigger. Automatic reconstruction checks before the first model request for a newly submitted user prompt and after the assistant finishes the full run. In tool mode, reminders are delivered on new user requests. Set this option to `false` to check before every model request, including between tool calls and their follow-up requests. `/reconstruct` and direct model calls to `reconstruct` are unchanged.
 
 `summaryGuide` replaces the built-in summary instructions. Omit it for the built-in guide or use `""` to remove that section.
 

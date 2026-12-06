@@ -14,7 +14,7 @@ for (const trigger of [
   { type: "reserve-tokens", value: 6692 },
 ]) {
   test(`${trigger.type} can trigger reconstruction independently of Pi compaction`, async () => {
-    const { session, faux, errors } = await fixture(false, undefined, {
+    const { session, faux, manager, errors } = await fixture(false, undefined, {
       "context-reconstructor": { trigger, protectedMessages: ["USER"] },
     });
     try {
@@ -31,6 +31,7 @@ for (const trigger of [
         (context) => { outgoing = context; return fauxAssistantMessage("continued"); },
       ]);
       await session.prompt("first request");
+      assert.ok(manager.getBranch().some((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE));
       await session.prompt("continue");
       assert.equal(answerText(outgoing), "evidence");
       assert.equal(userText(outgoing), "first request\ncontinue");
@@ -40,6 +41,71 @@ for (const trigger of [
     }
   });
 }
+
+for (const noMidRunTrigger of [undefined, false]) {
+  test(noMidRunTrigger === false ? "opt out to reconstruct between tool turns" : "wait for the full assistant run by default", async () => {
+    const { session, faux, errors } = await fixture(true, undefined, {
+      "context-reconstructor": { noMidRunTrigger },
+    });
+    const calls: string[] = [];
+    try {
+      const reply = (context: TranscriptContext) => {
+        const text = userText(context);
+        if (text.includes("Compaction Hint:")) {
+          calls.push("plan");
+          return fauxAssistantMessage(fauxToolCall("reconstruct", { input: "start #2\ndrop #2" }));
+        }
+        assert.ok(context.messages.some((message) => message.role === "toolResult"));
+        const followUp = text.includes("follow-up request");
+        calls.push(followUp ? "follow-up" : "answer");
+        const hasThinking = context.messages.some((message) =>
+          message.role === "assistant" && message.content.some((block) => block.type === "thinking"));
+        assert.equal(hasThinking, !followUp && noMidRunTrigger !== false);
+        return fauxAssistantMessage("Finished.");
+      };
+      faux.setResponses([
+        fauxAssistantMessage([fauxThinking(LONG_ANSWER), fauxToolCall("lookup", {}, { id: "lookup" })]),
+        reply, reply, reply,
+      ]);
+      await session.prompt("look it up");
+      assert.deepEqual(calls, noMidRunTrigger === false ? ["plan", "answer"] : ["answer", "plan"]);
+      await session.prompt("follow-up request");
+      assert.equal(calls.at(-1), "follow-up");
+      assert.equal(faux.getPendingResponseCount(), 0);
+      assert.deepEqual(errors, []);
+    } finally {
+      session.dispose();
+    }
+  });
+}
+
+test("tool mode waits until the next user request to send a threshold reminder", async () => {
+  const { session, faux, errors, chat } = await fixture(false, undefined, {
+    "context-reconstructor": { toolMode: true, trigger: { type: "context-tokens", value: 2000 } },
+  });
+  try {
+    const requests: TranscriptContext[] = [];
+    faux.setResponses([
+      (context) => {
+        requests.push(context);
+        return fauxAssistantMessage([fauxThinking(LONG_ANSWER), fauxToolCall("lookup", {}, { id: "lookup" })]);
+      },
+      (context) => { requests.push(context); return fauxAssistantMessage("Finished."); },
+      (context) => { requests.push(context); return fauxAssistantMessage("Ready."); },
+    ]);
+    await session.prompt("look it up");
+    assert.equal(requests.length, 2);
+    assert.ok(requests[1].messages.some((m) => m.role === "toolResult"));
+    assert.doesNotMatch(userText(requests[1]), /Context threshold reached/);
+    assert.equal(chat.some((card) => /Context threshold reached/.test(card)), false);
+    await session.prompt("follow-up request");
+    assert.match(userText(requests[2]), /Context threshold reached/);
+    assert.equal(faux.getPendingResponseCount(), 0);
+    assert.deepEqual(errors, []);
+  } finally {
+    session.dispose();
+  }
+});
 
 test("never disables automatic runs while manual planning uses the custom guide and freeform tool", async () => {
   const summaryGuide = "Write only the decisions and the next command.";
