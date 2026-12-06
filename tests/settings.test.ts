@@ -12,7 +12,7 @@ import { answerText, fixture, LONG_ANSWER, userText } from "./fixture.ts";
 
 const COMPACTION_START = "This is not a user message! You should reconstruct now.\nCompaction Hint:\n#0 SYSTEM [protected]";
 
-test("the default trigger uses the model's reserve and recent-token settings", async () => {
+test("the default trigger uses the model's reserve and leaves recent assistant entries editable", async () => {
   const { session, faux, manager, errors } = await fixture(true, undefined, {
     compaction: {
       reserveTokens: 0,
@@ -30,12 +30,11 @@ test("the default trigger uses the model's reserve and recent-token settings", a
         return fauxAssistantMessage(newest);
       },
       (context) => {
-        assert.match(userText(context), /^#2 ASSISTANT \[\d+ tok\] "Old evidence/m);
-        assert.match(userText(context), /^#4 ASSISTANT \[protected\] "Recent evidence/m);
-        return fauxAssistantMessage("start #2\ndrop #2");
+        assert.match(userText(context), /^#4 ASSISTANT \[\d+ tok\] "Recent evidence/m);
+        return fauxAssistantMessage("start #4\ndrop #4");
       },
       (context) => {
-        assert.equal(answerText(context), newest);
+        assert.equal(answerText(context), older);
         return fauxAssistantMessage("Continuing.");
       },
     ]);

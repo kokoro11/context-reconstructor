@@ -38,7 +38,7 @@ The trigger sets the context size above which reconstruction is requested:
 
 | `trigger.type` | `trigger.value` |
 | --- | --- |
-| `default` | Omit. Follow Pi's `compaction.enabled` and `reserveTokens`. Protect a recent suffix using `keepRecentTokens`. Model overrides apply to both token settings. |
+| `default` | Omit. Follow Pi's `compaction.enabled` and `reserveTokens`, including model overrides. |
 | `context-threshold` | Percentage of the model's context window, such as `80` for 80%. |
 | `context-tokens` | Context size in tokens, such as `80000`. |
 | `reserve-tokens` | Tokens to leave free, such as `16000`. |

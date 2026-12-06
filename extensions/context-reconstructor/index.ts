@@ -11,7 +11,7 @@ import {
   type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { COMPACTION_HINT, editGuide } from "./guidance.ts";
-import { indexHistory, isToolReminder, protectHistory, protectRecent, readRecord, RECORD_TYPE, renderHistory, type RecordData, type Row } from "./history.ts";
+import { indexHistory, isToolReminder, protectHistory, readRecord, RECORD_TYPE, renderHistory, type RecordData, type Row } from "./history.ts";
 import { contextTokens } from "./metrics.ts";
 import { resolvePlan } from "./plan.ts";
 import { MAX_PLAN_ATTEMPTS, requestCorrection, requestScript } from "./planner.ts";
@@ -69,20 +69,12 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     toolMode?.setRequest();
   }
 
-  function protectAutomaticSuffix(rows: Row[], model: ExtensionContext["model"]): void {
-    if (model && settings.trigger.type === "default") {
-      const recent = SettingsManager.inMemory(pi.getSettings()).getCompactionKeepRecentTokens(model);
-      protectRecent(rows, recent);
-    }
-  }
-
   async function tryAutomatic(rows: Row[], ctx: ExtensionContext, estimate: number): Promise<boolean> {
     const latest = rows.findLast((row) => row.role !== "SYSTEM")?.key;
     if (active || !latest || (lastAttempt?.message === latest && lastAttempt.model === ctx.model)) return false;
     lastAttempt = { message: latest, model: ctx.model };
     const currentUser = rows.findLast((row) => row.role === "USER");
     if (currentUser) currentUser.protected = true;
-    protectAutomaticSuffix(rows, ctx.model);
     const result = await reconstruct(rows, ctx, "", estimate);
     if (result.status === "failed" && !shuttingDown) transcript.finish(result);
     return result.status === "applied";
@@ -274,7 +266,6 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
         (lastAttempt?.message !== toolUser || lastAttempt.model !== ctx.model);
       if (overThreshold && pi.getActiveTools().includes(RECONSTRUCT_TOOL)) {
         lastAttempt = { message: toolUser, model: ctx.model };
-        protectAutomaticSuffix(rows, ctx.model);
         const hint = toolMode.openIndex();
         if (hint !== undefined) {
           const content = COMPACTION_HINT + hint;
