@@ -234,7 +234,7 @@ export function renderHistory(rows: readonly Row[], { changes, summary, detached
   const addSummary = (body: string, timestamp: number) => {
     messages.push({
       role: "user",
-      content: [{ type: "text", text: `<context_summary_message>\n${body}\n</context_summary_message>` }],
+      content: [{ type: "text", text: `<context_summary_message role="summary">\n${body}\n</context_summary_message>` }],
       timestamp,
     });
   };

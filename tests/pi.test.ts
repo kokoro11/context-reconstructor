@@ -63,7 +63,8 @@ test("automatic reconstruction replaces a rejected draft before sending the edit
     assert.doesNotMatch(rewrite, /discarded evidence/);
     assert.deepEqual(requests[3].messages.slice(0, 2), requests[0].messages.slice(0, 2));
     assert.equal(answerText(requests[3]), "short evidence");
-    assert.equal(userText(requests[3]), "original request\nnew prompt\n<context_summary_message>\nimportant fact\n</context_summary_message>");
+    assert.equal(userText(requests[3]),
+      'original request\nnew prompt\n<context_summary_message role="summary">\nimportant fact\n</context_summary_message>');
     assert.equal(requests[3].messages.some((m) => m.role === "assistant" && m.stopReason === "toolUse"), false);
     assert.equal(manager.getBranch().some((entry) => entry.type === "compaction"), false);
     assert.ok(chat.some((line) => /asking for a new plan/i.test(line)));
@@ -87,9 +88,9 @@ test("inline and tail summaries are sent as separate user messages in place", as
     await session.prompt("Continue.");
     assert.equal(userText(outgoing), [
       "Initial request.",
-      "<context_summary_message>\nInline summary.\n</context_summary_message>",
+      '<context_summary_message role="summary">\nInline summary.\n</context_summary_message>',
       "Continue.",
-      "<context_summary_message>\nTail summary.\n</context_summary_message>",
+      '<context_summary_message role="summary">\nTail summary.\n</context_summary_message>',
     ].join("\n"));
     assert.equal(answerText(outgoing), "Keep the answer.");
     assert.deepEqual(outgoing.messages.map((message) => message.role),
@@ -198,7 +199,7 @@ test("dropping a tool call preserves the unlisted result as history", async () =
     assert.doesNotMatch(userText(outgoing), /Check the record\./);
     assert.doesNotMatch(userText(outgoing), /Temporary note/);
     assert.match(userText(outgoing), /\[Tool result: lookup\]\n.+/);
-    assert.match(userText(outgoing), /<context_summary_message>\nCheck the record later\.\n<\/context_summary_message>/);
+    assert.match(userText(outgoing), /<context_summary_message role="summary">\nCheck the record later\.\n<\/context_summary_message>/);
     assert.equal(outgoing.messages.some((message) => message.role === "toolResult"), false);
   } finally {
     session.dispose();
@@ -358,7 +359,8 @@ test("automatic reconstruction sends a summary in place of opaque THINK", async 
     await session.prompt("follow-up request");
     assert.ok(outgoing);
     assert.equal(userText(outgoing),
-      "original request\n<context_summary_message>\nThe cache key was verified.\n</context_summary_message>\nfollow-up request", chat.at(-1));
+      'original request\n<context_summary_message role="summary">\nThe cache key was verified.\n</context_summary_message>\nfollow-up request',
+      chat.at(-1));
     assert.equal(answerText(outgoing), "Answer to preserve.");
     assert.equal(outgoing.messages.some((message) =>
       message.role === "assistant" && message.content.some((block) => block.type === "thinking")), false);
@@ -395,7 +397,7 @@ test("requests one format correction before applying a plan without a start line
     assert.deepEqual(requests[1].messages[0], requests[0].messages[0]);
     assert.equal(answerText(requests[1]), "");
     assert.equal(userText(requests[1]),
-      "<context_summary_message>\nThe earlier exchange is complete.\n</context_summary_message>\ncontinue");
+      '<context_summary_message role="summary">\nThe earlier exchange is complete.\n</context_summary_message>\ncontinue');
   } finally {
     session.dispose();
   }
