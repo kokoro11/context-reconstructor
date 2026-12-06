@@ -9,6 +9,7 @@ import {
   type ExtensionAPI,
   type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
+import { registerEditorProgress } from "./editor-progress.ts";
 import { indexHistory, protectHistory, readRecord, RECORD_TYPE, renderHistory, type Row } from "./history.ts";
 import { contextTokens } from "./metrics.ts";
 import { resolvePlan } from "./plan.ts";
@@ -48,6 +49,7 @@ function recentUsage(messages: AgentMessage[], model: ExtensionContext["model"],
 
 export default function contextReconstructor(pi: ExtensionAPI): void {
   const transcript = registerTranscript(pi);
+  registerEditorProgress(pi);
   registerTreeCheckpoints(pi);
   const { notice } = transcript;
   let editTime: number | undefined;

@@ -1,0 +1,86 @@
+/** Put reconstruction in the same editor border as Pi 1.8.0's compaction. */
+
+import { InteractiveMode, VERSION, type ExtensionAPI, type ExtensionUIContext, type Theme } from "@earendil-works/pi-coding-agent";
+import { Loader, truncateToWidth, type TUI } from "@earendil-works/pi-tui";
+
+const KIND = "context-reconstructor";
+
+class ReconstructionIndicator extends Loader {
+  readonly kind = KIND;
+
+  renderInBorder(width: number): string {
+    return truncateToWidth(super.render(width + 2)[1]?.trim() ?? "", width, "");
+  }
+
+  renderSpinnerInBorder(width: number): string {
+    return truncateToWidth(this.getRenderedIndicator(), width, "");
+  }
+
+  dispose(): void {
+    this.stop();
+  }
+}
+
+interface InteractiveHost {
+  ui: TUI;
+  editor: { embedWorkingStatus?: boolean; borderColor?: (text: string) => string };
+  session: { isStreaming: boolean };
+  activeStatusIndicator?: { kind: string };
+  workingVisible: boolean;
+  createExtensionUIContext(): ExtensionUIContext;
+  showStatusIndicator(indicator: ReconstructionIndicator): void;
+  clearStatusIndicator(kind: string): void;
+  showWorkingStatusIndicator(): void;
+}
+
+const hostPrototype = InteractiveMode.prototype as unknown as InteractiveHost;
+const hosts = new WeakMap<ExtensionUIContext["setWorkingMessage"], InteractiveHost>();
+let pendingBindings = 0;
+let originalContext: InteractiveHost["createExtensionUIContext"];
+
+function captureHost(this: InteractiveHost): ExtensionUIContext {
+  const ui = originalContext.call(this);
+  // Pi wraps the UI context when binding; the working-message function keeps its identity.
+  hosts.set(ui.setWorkingMessage, this);
+  return ui;
+}
+
+export function registerEditorProgress(pi: ExtensionAPI): void {
+  // The public working-message API only shows a spinner during agent runs.
+  if (VERSION !== "1.8.0") return;
+  if (pendingBindings++ === 0) {
+    originalContext = hostPrototype.createExtensionUIContext;
+    hostPrototype.createExtensionUIContext = captureHost;
+  }
+  const unsubscribe = pi.on("session_start", () => {
+    unsubscribe();
+    if (--pendingBindings === 0 && hostPrototype.createExtensionUIContext === captureHost) {
+      hostPrototype.createExtensionUIContext = originalContext;
+    }
+  });
+}
+
+function color(host: InteractiveHost, theme: Theme, fallback: "accent" | "muted", text: string): string {
+  const editor = host.editor;
+  if (editor.embedWorkingStatus && editor.borderColor) return editor.borderColor(text);
+  return theme.fg(fallback, text);
+}
+
+export function showEditorProgress(ui: ExtensionUIContext, message: string) {
+  const host = hosts.get(ui.setWorkingMessage);
+  if (!host) return;
+  const restoreWorking = host.activeStatusIndicator?.kind === "working";
+  const indicator = new ReconstructionIndicator(host.ui, (text) => color(host, ui.theme, "accent", text),
+    (text) => color(host, ui.theme, "muted", text), message);
+  host.showStatusIndicator(indicator);
+  host.ui.requestRender();
+  return {
+    hasOverlay: () => host.ui.hasOverlay(),
+    close() {
+      if (host.activeStatusIndicator !== indicator) return;
+      if (restoreWorking && host.workingVisible && host.session.isStreaming) host.showWorkingStatusIndicator();
+      else host.clearStatusIndicator(KIND);
+      host.ui.requestRender();
+    },
+  };
+}

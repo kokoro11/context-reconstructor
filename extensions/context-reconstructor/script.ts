@@ -27,7 +27,7 @@ export interface PlanRejection {
 export const REJECT_MARKER = "<<<fail_current_reconstruct>>>";
 
 const START = /^#(\d+)[ \t]+start$/;
-const EDIT = /^#(\d+)(?:~(\d+))?[ \t]+(keep|truncate|drop)(?:[ \t]+(?::([^\r\n]*)|("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`)|(\d+)))?[ \t]*$/;
+const EDIT = /^#(\d+)(?:[ \t]*~[ \t]*#?(\d+))?[ \t]+(keep|truncate|drop)(?:[ \t]+(?::([^\r\n]*)|("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`)|(\d+)))?[ \t]*$/;
 const DROP_ALL_THINK = /^drop_all_think[ \t]+(\d+)$/;
 const SCRIPT_OPENING = /^(?:#\d|drop_all_think\b|summary>$)/;
 

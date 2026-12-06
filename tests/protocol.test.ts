@@ -237,12 +237,23 @@ test("drop and truncate ranges leave protected entries in order", () => {
   assert.equal(replaced[2], rows[2].message);
 });
 
+test("range edits accept optional spaces and a second index marker", () => {
+  const rows = indexHistory(history().buildSessionProjection());
+  for (const target of ["#5~6", "#5~#6", "#5 ~ #6", "#5\t~\t6"]) {
+    const plan = resolveEdits(`#5 start\n${target} truncate :Combined evidence.`, rows);
+    assert.deepEqual(plan.edits, [
+      [rows[5].key, { text: "Combined evidence.", summary: true }],
+      [rows[6].key, null],
+    ], target);
+  }
+});
+
 test("malformed instructions reject the whole draft for correction", () => {
   const rows = indexHistory(history().buildSessionProjection());
   for (const invalid of [
     "drop_all_think", "drop_all_think -1", "drop_all_think 9007199254740992",
     "#5 truncate", String.raw`#5 truncate "bad\q"`, '#5 truncate "unclosed', "#5 truncate -1", "#5 truncate 1.5",
-    "#5 truncate 9007199254740992", "#5 drop 10", "#5~#6 drop", "#6~5 drop",
+    "#5 truncate 9007199254740992", "#5 drop 10", "#5~##6 drop", "#6 ~ #5 drop",
     "drop #5", "not a command", "#2 start",
   ]) {
     const plan = resolvePlan(`#1 start\n#2 drop\n${invalid}\nsummary>\nDraft only.`, rows);
@@ -333,7 +344,7 @@ test("out-of-order or overlapping instructions reject the entire draft", () => {
   const rows = indexHistory(history().buildSessionProjection());
   for (const [first, second] of [
     ["#6 drop", "#4 truncate :Recorded an outcome."],
-    ["#2~5 drop", "#5 keep"],
+    ["#2 ~ #5 drop", "#5 keep"],
     ["#5 keep", "#5 drop"],
   ]) {
     const plan = resolvePlan(`#1 start\n${first}\n${second}\nsummary>\nUnapplied summary.`, rows);

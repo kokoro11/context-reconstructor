@@ -5,13 +5,17 @@ import { resolve, join } from "node:path";
 import type { TranscriptContext } from "@earendil-works/pi-ai";
 import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import {
-  createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager, type SessionEntry, type Theme,
+  createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager,
+  type AgentSession, type ExtensionUIContext, type SessionEntry, type Theme,
 } from "@earendil-works/pi-coding-agent";
 import contextReconstructor from "../extensions/context-reconstructor/index.ts";
 
 export const LONG_ANSWER = "large evidence ".repeat(600);
 
-export async function fixture(automatic: boolean, previous?: SessionManager, config?: object) {
+export async function fixture(
+  automatic: boolean, previous?: SessionManager, config?: object,
+  createUI?: (session: AgentSession) => ExtensionUIContext,
+) {
   mkdirSync(".temp", { recursive: true });
   const cwd = previous?.getCwd() ?? mkdtempSync(resolve(".temp", "pi-test-"));
   const agentDir = join(cwd, "agent");
@@ -69,7 +73,7 @@ export async function fixture(automatic: boolean, previous?: SessionManager, con
   });
   await session.bindExtensions({
     mode: "tui",
-    uiContext: session.extensionRunner.getUIContext(),
+    uiContext: createUI?.(session) ?? session.extensionRunner.getUIContext(),
     onError: (error) => { errors.push(error); },
   });
   return { session, manager, faux, errors, chat, renderEntry };
