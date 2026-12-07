@@ -1,6 +1,46 @@
 # Development
 
-Run `bun install`, `bun run typecheck`, and `bun test`. The integration tests run Pi's SDK with a scripted local provider; they need no model credentials.
+For installation and commands, start with [README.md](README.md). This guide covers implementation and verification; [releasing](docs/releasing.md) covers package preparation and publication.
+
+## Checks
+
+From the repository root:
+
+```sh
+bun install --frozen-lockfile
+bun run typecheck
+bun test
+bun pm pack --dry-run
+```
+
+The integration tests run Pi's SDK with a scripted local provider; they need no model credentials. `tests/fixture.ts` isolates settings, authentication paths, and sessions under `.temp/`, registers the extension, and renders its conversation cards.
+
+| Change | Relevant tests |
+| --- | --- |
+| Parsing, protection, images, summaries, and tool history | `tests/protocol.test.ts` |
+| Requests, retries, persistence, branch replay, cards, and preview | `tests/pi.test.ts` |
+| Trigger timing and settings | `tests/settings.test.ts` |
+| Shared planning history and cache reuse | `tests/prefix-mode.test.ts` |
+| Serialized Anthropic and OpenAI Responses requests | `tests/prefix-wire.test.ts` |
+| Queued input, Escape, and status restoration | `tests/progress.test.ts` |
+| Checkpoints and native tree navigation | `tests/tree.test.ts` |
+
+Use these cases as behavior specifications. When adding behavior, exercise it through the parser, rendered history, or Pi session rather than asserting source text or documentation headings.
+
+For an interactive check, run `pi -e .`. In an existing conversation, exercise `/reconstruct`, `/reconstruct-ctx`, expanded result cards, Escape during planning, and `/tree` navigation. This check uses the model configured in Pi and can incur provider charges.
+
+## Architecture
+
+```text
+Pi branch + outgoing request
+  → history.ts: index and replay existing edits
+  → planner.ts: request an Edit-Script
+  → script.ts / plan.ts: validate and resolve edits
+  → index.ts: append a branch-local record
+  → history.ts: render edited history for later requests
+```
+
+The script format is documented in [Edit-Script](docs/edit-script.md), and user-facing options in [Settings](docs/settings.md). `AGENTS.md` routes changes to their source files and tests.
 
 ## Request and storage lifecycle
 
@@ -14,7 +54,9 @@ With `noMidRunTrigger` enabled, `before_agent_start` arms the first request for 
 
 `transcript.ts` displays the planning guide, hint, retries, and edit outcomes in expandable cards. The request card shows a count rather than storing a second copy of the conversation. Only resolved edits are replayed. Notice entries are skipped when checking whether the history changed during planning, and Pi keeps them out of model requests.
 
-Pi represents several indexed rows in one assistant message. `renderHistory` reuses unchanged messages and blocks and rebuilds only affected messages. `tool-history.ts` keeps complete exchanges native when possible. If a pair is split or its signed thinking changes, it records which calls or results to send as ordinary history, preserving their content and order without fabricating a tool reply. If that would reformat any protected or pre-`start` entry, the whole draft is rejected before it can be saved. If the edit record lands inside a tool exchange, its tail summary is indexed after the results so its user message does not split the exchange. The provider controls its own message encoding and cache policy.
+`preview.ts` uses the same planner input builder for `/reconstruct-ctx`. It displays only the index through a terminal notice, without appending entries or sending a model request. `transcript.ts` strips terminal control characters before displaying model-supplied text.
+
+Pi represents several indexed rows in one assistant message. `renderHistory` reuses unchanged messages and blocks and rebuilds only affected messages. `tool-history.ts` keeps complete exchanges native when possible. If a pair is split or its signed thinking changes, it records which calls or results to send as ordinary history, preserving their content and order without fabricating a tool reply. `history-markup.ts` formats these blocks and escapes literal closing tags in their text. If conversion would reformat any protected or pre-`start` entry, the whole draft is rejected before it can be saved. If the edit record lands inside a tool exchange, its tail summary is indexed after the results so its user message does not split the exchange. The provider controls its own message encoding and cache policy.
 
 For `THINK` token limits, `history.ts` uses reported reasoning usage when a response has exactly one thinking block. Otherwise it estimates from readable text; opaque payload bytes are provider metadata.
 
@@ -35,3 +77,19 @@ With `prefixMode` enabled, `native-request.ts` observes the Pi SDK's final trans
 `tree.ts` adapts the tree display in Pi 1.8.0. While the native selector opens, it gives valid edit records visible rows in the tree snapshot and keeps their IDs, positions, and labels. Pi handles selection by looking up the original record by ID. There are no extra entries to save or replay.
 
 Re-test the display when updating Pi: the adapter relies on the private `showTreeSelector` method reading a fresh `getTree()` snapshot synchronously. Pi owns branch navigation and summarization. The extension restores request-time edits from the selected path at `session_tree`.
+
+## Pi upgrades
+
+Development dependencies pin the host packages to the tested Pi version. Published peer dependencies use `*` because Pi supplies those packages when loading extensions.
+
+Before changing the tested version, run the full suite and inspect these integration points:
+
+| Integration | Check |
+| --- | --- |
+| `context_with_system` and session projection | Edited requests still correspond to the active branch's saved entries. |
+| `agent_before_settle` | Automatic planning waits for the full assistant run and pending input. |
+| `ModelRegistry.runtime` / `ModelRuntime.streamSimple` | Native request capture retains the routed model, options, and provider payload. |
+| Editor compaction status slot | Progress appears for manual and automatic planning, and clears on completion or cancellation. |
+| `InteractiveMode.showTreeSelector` | Checkpoints select the original records without changing native branch summaries. |
+
+The tree display adapter is enabled only for Pi 1.8.0. Update its version check only after verifying the selector's behavior on the new version.
