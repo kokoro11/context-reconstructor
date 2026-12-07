@@ -57,6 +57,38 @@ test("the compaction hint uses the shortest single-line literal for each preview
   ]);
 });
 
+test("the hint counts current images separately from text previews", () => {
+  const session = SessionManager.inMemory(process.cwd());
+  const image = { type: "image" as const, data: "aW1hZ2U=", mimeType: "image/png" };
+  session.appendMessage({
+    role: "user", content: [fauxText("Caption. " + "a".repeat(160)), image, image], timestamp: 1,
+  });
+  session.appendMessage(fauxAssistantMessage(fauxToolCall("example", {}, { id: "call" })));
+  session.appendMessage({
+    role: "toolResult", toolCallId: "call", toolName: "example", isError: false, content: [image], timestamp: 3,
+  });
+  session.appendMessage({ role: "user", content: "[image] is plain text.", timestamp: 4 });
+  const rows = indexHistory(session.buildSessionProjection());
+  const hint = compressionHint(rows, 1024);
+  assert.ok(hint);
+  const header = /^#1 USER \[\d+ tok\] \[2 images\]/.exec(hint)?.[0];
+  assert.ok(header);
+  assert.equal(compressionHint(rows.slice(0, 2), header.length), header);
+  assert.equal(compressionHint(rows.slice(0, 2), header.length - 1), undefined);
+  assert.match(hint, /^#3 TOOLRESULT \[\d+ tok\] \[1 images\] :\[image\]$/m);
+  assert.match(hint, /^#4 USER \[\d+ tok\] :\[image\] is plain text\.$/m);
+
+  const plan = resolveEdits("#1 start\n#1 truncate 8\n#3 truncate :The result was reviewed.", rows);
+  session.appendCustomEntry(RECORD_TYPE, plan);
+  const updated = indexHistory(session.buildSessionProjection());
+  assert.doesNotMatch(compressionHint(updated, 1024) ?? "", /\[\d+ images\]/);
+  const [user, , result] = renderHistory(updated);
+  assert.equal(user.role, "user");
+  assert.equal(user.content, "Caption....[TRUNCATED]");
+  assert.equal(result.role, "toolResult");
+  assert.deepEqual(result.content, [fauxText("The result was reviewed.")]);
+});
+
 test("replays prefix, paired stubs, literal replacements, and a multiline tail summary", () => {
   const session = history();
   const { messages } = session.buildSessionProjection();
@@ -75,18 +107,33 @@ test("replays prefix, paired stubs, literal replacements, and a multiline tail s
   assert.equal(rendered[1], messages[1]);
   assert.equal(rendered[2].role, "assistant");
   assert.equal(rendered[2].content[0], rows[2].block);
-  assert.match(rendered[2].content[1].type === "text" ? rendered[2].content[1].text : "", /\[Tool call\] example .*\.{3}\[TRUNCATED\]$/);
+  assert.deepEqual(rendered[2].content[1], fauxText(
+    `<context_message role="toolcall" tool="example">\n{"input":"${"value".repeat(23)}val...[TRUNCATED]\n</context_message>`,
+  ));
   assert.equal(rendered[3].role, "custom");
   assert.deepEqual(rendered[3].content, [
-    fauxText("[Tool result: example]\n"), fauxText(`${"🦉".repeat(32)}...[TRUNCATED]`),
+    fauxText(`<context_message role="toolresult" tool="example">\n${"🦉".repeat(32)}...[TRUNCATED]\n</context_message>`),
   ]);
   assert.equal(rendered[4].role, "assistant");
   assert.deepEqual(rendered[4].content, [{ type: "text", text: 'answer "ok"\\nnext' }]);
   assert.equal(rendered[5], messages[5]);
   assert.equal(rendered[6].role, "user");
   assert.deepEqual(rendered[6].content,
-    [fauxText('<context_summary_message role="summary">\nfirst line\nsecond line\n</context_summary_message>')]);
+    [fauxText('<context_message role="summary">\nfirst line\nsecond line\n</context_message>')]);
+  assert.match(compressionHint(updated, 1024) ?? "", /^#3 TOOLCALL \[\d+ tok\] :example \{"input":"/m);
   assert.deepEqual(session.buildSessionProjection().messages, messages);
+});
+
+test("replacing a Bash entry sends its indexed role and replacement as history", () => {
+  const session = SessionManager.inMemory(process.cwd());
+  session.appendMessage({
+    role: "bashExecution", command: "bun test", output: "passed", exitCode: 0, cancelled: false, truncated: false, timestamp: 1,
+  });
+  const rows = indexHistory(session.buildSessionProjection());
+  const plan = resolveEdits("#1 start\n#1 truncate :The checks passed.", rows);
+  const [message] = renderHistory(rows, { changes: new Map(plan.edits) });
+  assert.equal(message.role, "custom");
+  assert.equal(message.content, '<context_message role="bash">\nThe checks passed.\n</context_message>');
 });
 
 test("a numeric truncation keeps that many UTF-8 bytes from each indexed entry", () => {
@@ -141,20 +188,22 @@ test("signed thinking uses the reported token count when the turn has only one t
   assert.deepEqual(plan.edits, [[rows[1].key, null]]);
 });
 
-test("text truncation replaces a single THINK block with an indexed summary", () => {
+test("a single THINK replacement stays in the assistant message as indexed history", () => {
   const session = SessionManager.inMemory(process.cwd());
   session.appendMessage(fauxAssistantMessage([fauxThinking("long thought"), fauxText("visible answer")]));
   const rows = indexHistory(session.buildSessionProjection());
   const plan = resolveEdits('#1 start\n#1 truncate :Checked the cache key.', rows);
   session.appendCustomEntry(RECORD_TYPE, plan);
   const updated = indexHistory(session.buildSessionProjection());
-  assert.deepEqual(updated.map((row) => row.role), ["SYSTEM", "SUMMARY", "ASSISTANT"]);
-  const [summary, answer] = renderHistory(updated);
-  assert.equal(summary.role, "user");
-  assert.deepEqual(summary.content,
-    [fauxText('<context_summary_message role="summary">\nChecked the cache key.\n</context_summary_message>')]);
+  assert.deepEqual(updated.map((row) => row.role), ["SYSTEM", "THINK", "ASSISTANT"]);
+  const rendered = renderHistory(updated);
+  assert.equal(rendered.length, 1);
+  const [answer] = rendered;
   assert.equal(answer.role, "assistant");
-  assert.deepEqual(answer.content, [fauxText("visible answer")]);
+  assert.deepEqual(answer.content, [
+    fauxText('<context_message role="think">\nChecked the cache key.\n</context_message>'),
+    fauxText("visible answer"),
+  ]);
 });
 
 test("truncate takes all text after the colon up to the end of the line, including spaces", () => {
@@ -199,7 +248,7 @@ test("range replacements occupy the first slot, and prior summaries can be chang
   const summary = renderHistory(second)[2];
   assert.equal(summary.role, "user");
   assert.deepEqual(summary.content,
-    [fauxText('<context_summary_message role="summary">\nrevised tool work\n</context_summary_message>')]);
+    [fauxText('<context_message role="summary">\nrevised tool work\n</context_message>')]);
   session.branch(original);
   assert.equal(indexHistory(session.buildSessionProjection())?.some((row) => row.role === "SUMMARY"), false);
 });
@@ -232,7 +281,7 @@ test("drop and truncate ranges leave protected entries in order", () => {
   assert.equal(replaced[0], rows[0].message);
   assert.equal(replaced[1].role, "user");
   assert.deepEqual(replaced[1].content, [
-    fauxText('<context_summary_message role="summary">\nThe request was answered.\n</context_summary_message>'),
+    fauxText('<context_message role="summary">\nThe request was answered.\n</context_message>'),
   ]);
   assert.equal(replaced[2], rows[2].message);
 });
@@ -277,7 +326,7 @@ test("drop_all_think must be directly after start and may appear only once", () 
   }
 });
 
-test("drop_all_think applies from start, with keep and summary overrides", () => {
+test("drop_all_think applies from start, with keep and replacement overrides", () => {
   const session = history();
   session.appendMessage(fauxAssistantMessage([
     fauxThinking("a".repeat(16)), fauxThinking("b".repeat(13)), fauxThinking("c".repeat(16)),
@@ -288,7 +337,7 @@ test("drop_all_think applies from start, with keep and summary overrides", () =>
     "#8 start", "drop_all_think 3", "#9~10 keep", "#11 truncate :Keep this finding.",
   ].join("\n"), rows);
   assert.deepEqual(new Map(plan.edits), new Map([
-    [rows[8].key, null], [rows[11].key, { text: "Keep this finding.", summary: true }],
+    [rows[8].key, null], [rows[11].key, { text: "Keep this finding." }],
   ]));
 });
 
@@ -312,7 +361,7 @@ test("bulk removal of signed THINK preserves its tool exchange as ordinary histo
   assert.equal(user, rows[1].message);
   assert.equal(summary.role, "user");
   assert.deepEqual(summary.content,
-    [fauxText('<context_summary_message role="summary">\nVerified the result.\n</context_summary_message>')]);
+    [fauxText('<context_message role="summary">\nVerified the result.\n</context_message>')]);
 
   session.appendCustomEntry(RECORD_TYPE, resolveEdits("#2 start\ndrop_all_think 0", rows));
   const updated = indexHistory(session.buildSessionProjection());
@@ -320,9 +369,36 @@ test("bulk removal of signed THINK preserves its tool exchange as ordinary histo
   const [originalUser, call, result] = renderHistory(updated);
   assert.equal(originalUser, rows[1].message);
   assert.equal(call.role, "assistant");
-  assert.deepEqual(call.content, [fauxText("[Tool call] example {}")]);
+  assert.deepEqual(call.content, [fauxText('<context_message role="toolcall" tool="example">\n{}\n</context_message>')]);
   assert.equal(result.role, "custom");
-  assert.deepEqual(result.content, [fauxText("[Tool result: example]\n"), fauxText("result")]);
+  assert.deepEqual(result.content, [fauxText('<context_message role="toolresult" tool="example">\nresult\n</context_message>')]);
+});
+
+test("tool history escapes only literal closing tags in text and preserves images", () => {
+  const session = SessionManager.inMemory(process.cwd());
+  const image = { type: "image" as const, data: "aW1hZ2U=", mimeType: "image/png" };
+  session.appendMessage(fauxAssistantMessage([
+    { ...fauxThinking("signed thoughts"), thinkingSignature: "signature" },
+    fauxToolCall("example", { query: "<node> & </context_message>" }, { id: "signed-call" }),
+  ]));
+  session.appendMessage({
+    role: "toolResult", toolCallId: "signed-call", toolName: "example", isError: false, timestamp: 2,
+    content: [fauxText("A literal </context_message>"), image, fauxText("<node> & a > b & </context_message>")],
+  });
+  const rows = indexHistory(session.buildSessionProjection());
+  session.appendCustomEntry(RECORD_TYPE, resolveEdits("#1 start\n#1 truncate :Found the record.", rows));
+  const [call, result] = renderHistory(indexHistory(session.buildSessionProjection()));
+  assert.equal(call.role, "assistant");
+  assert.deepEqual(call.content, [
+    fauxText('<context_message role="think">\nFound the record.\n</context_message>'),
+    fauxText('<context_message role="toolcall" tool="example">\n{"query":"<node> & &lt;/context_message&gt;"}\n</context_message>'),
+  ]);
+  assert.equal(result.role, "custom");
+  assert.deepEqual(result.content, [
+    fauxText('<context_message role="toolresult" tool="example">\nA literal &lt;/context_message&gt;'),
+    image,
+    fauxText('<node> & a > b & &lt;/context_message&gt;\n</context_message>'),
+  ]);
 });
 
 test("the rejection marker discards the entire draft wherever it occurs", () => {
@@ -401,7 +477,9 @@ test("dropping only a result replays the call arguments as history", () => {
   assert.equal(user, rows[1].message);
   assert.equal(assistant.role, "assistant");
   assert.equal(assistant.content[0], rows[2].block);
-  assert.deepEqual(assistant.content[1], fauxText(`[Tool call] example ${JSON.stringify({ input: "value".repeat(60) })}`));
+  assert.deepEqual(assistant.content[1], fauxText(
+    `<context_message role="toolcall" tool="example">\n${JSON.stringify({ input: "value".repeat(60) })}\n</context_message>`,
+  ));
 });
 
 test("editing a result in place preserves its native tool call", () => {
@@ -435,11 +513,11 @@ test("parallel tool history keeps surviving entries in order after a partial dro
   session.appendCustomEntry(RECORD_TYPE, resolveEdits("#2 start\n#2 drop", rows));
   const [, historicalCall, firstResult, secondResult] = renderHistory(indexHistory(session.buildSessionProjection()));
   assert.equal(historicalCall.role, "assistant");
-  assert.deepEqual(historicalCall.content, [fauxText("[Tool call] second {}")]);
+  assert.deepEqual(historicalCall.content, [fauxText('<context_message role="toolcall" tool="second">\n{}\n</context_message>')]);
   assert.equal(firstResult.role, "custom");
-  assert.deepEqual(firstResult.content, [fauxText("[Tool result: first]\n"), fauxText("first")]);
+  assert.deepEqual(firstResult.content, [fauxText('<context_message role="toolresult" tool="first">\nfirst\n</context_message>')]);
   assert.equal(secondResult.role, "custom");
-  assert.deepEqual(secondResult.content, [fauxText("[Tool result: second]\n"), fauxText("second")]);
+  assert.deepEqual(secondResult.content, [fauxText('<context_message role="toolresult" tool="second">\nsecond\n</context_message>')]);
 });
 
 test("does not use positional edits on a transcript changed by another extension", () => {

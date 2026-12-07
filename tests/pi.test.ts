@@ -71,7 +71,7 @@ test("automatic reconstruction replaces a rejected draft before sending the edit
     assert.deepEqual(requests[3].messages.slice(0, 2), requests[0].messages.slice(0, 2));
     assert.equal(answerText(requests[3]), "short evidence");
     assert.equal(userText(requests[3]),
-      'original request\n<context_summary_message role="summary">\nimportant fact\n</context_summary_message>\nnew prompt');
+      'original request\n<context_message role="summary">\nimportant fact\n</context_message>\nnew prompt');
     assert.equal(requests[3].messages.some((m) => m.role === "assistant" && m.stopReason === "toolUse"), false);
     assert.equal(manager.getBranch().some((entry) => entry.type === "compaction"), false);
     assert.ok(chat.some((line) => /asking for a new plan/i.test(line)));
@@ -85,26 +85,29 @@ test("automatic reconstruction replaces a rejected draft before sending the edit
   }
 });
 
-test("inline and tail summaries are sent as separate user messages in place", async () => {
+test("inline and tail summaries stay separate from a single THINK replacement in Pi requests", async () => {
   const { session, faux, errors } = await fixture(true);
   try {
     let outgoing!: TranscriptContext;
     faux.setResponses([
-      fauxAssistantMessage([fauxThinking(LONG_ANSWER), fauxText("Keep the answer.")]),
-      plan('#2 start\n#2 truncate "Inline summary."\nsummary>\nTail summary.'),
+      fauxAssistantMessage([
+        fauxThinking(LONG_ANSWER), fauxText("First note."), fauxText("Second note."), fauxText("Keep the answer."),
+      ]),
+      plan('#2 start\n#2 truncate :Earlier reasoning.\n#3~4 truncate "Inline summary."\nsummary>\nTail: <node> & </context_message>.'),
       (context) => { outgoing = context; return fauxAssistantMessage("continued"); },
     ]);
     await session.prompt("Initial request.");
     await session.prompt("Continue.");
     assert.equal(userText(outgoing), [
       "Initial request.",
-      '<context_summary_message role="summary">\nInline summary.\n</context_summary_message>',
-      '<context_summary_message role="summary">\nTail summary.\n</context_summary_message>',
+      '<context_message role="summary">\nInline summary.\n</context_message>',
+      '<context_message role="summary">\nTail: <node> & &lt;/context_message&gt;.\n</context_message>',
       "Continue.",
     ].join("\n"));
-    assert.equal(answerText(outgoing), "Keep the answer.");
+    assert.equal(answerText(outgoing),
+      '<context_message role="think">\nEarlier reasoning.\n</context_message>\nKeep the answer.');
     assert.deepEqual(outgoing.messages.map((message) => message.role),
-      ["system", "user", "user", "assistant", "user", "user"]);
+      ["system", "user", "assistant", "user", "assistant", "user", "user"]);
     assert.deepEqual(errors, []);
   } finally {
     session.dispose();
@@ -174,7 +177,7 @@ test("manual progress shows the guide, reused conversation and hint, then shows 
       (context) => {
         chatDuringPlanning = chat.at(-1);
         assertRequestCard(renderEntry(manager.getLeafEntry()!, true, 2048), context);
-        assert.match(hintText(context), /^User focus: "keep the evidence"\n\nCompaction Hint:\n/m);
+        assert.match(hintText(context), /^User focus: "keep the evidence"\n/m);
         return fauxAssistantMessage('```text\n#2 start\n#2 truncate :short evidence\n```');
       },
       (context) => { outgoing = context; return fauxAssistantMessage("continued"); },
@@ -260,6 +263,7 @@ test("independent planning honors Pi retries and provider options with its cache
 
 test("reconstruct-ctx shows only indexed rows without sending them or adding session entries", async () => {
   const { session, manager, faux, errors } = await fixture(false, undefined, {
+    images: { autoResize: false },
     "context-reconstructor": { protectedMessages: ["USER"] },
   });
   try {
@@ -277,10 +281,15 @@ test("reconstruct-ctx shows only indexed rows without sending them or adding ses
         return plan("#2 start\n#2 keep");
       },
     ]);
-    await session.prompt("initial request");
+    await session.prompt("initial request", {
+      images: [{
+        type: "image", mimeType: "image/png",
+        data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a3uoAAAAASUVORK5CYII=",
+      }],
+    });
     const entriesBefore = manager.getEntries().slice();
     await session.prompt("/reconstruct-ctx focus on evidence");
-    assert.match(preview, /^#1 USER \[protected\] :initial request\n#2 ASSISTANT \[\d+ tok\] "Evidence for the planner\.\\nSecond line\."$/);
+    assert.match(preview, /^#1 USER \[protected\] \[1 images\] "initial request\\n\[image\]"\n#2 ASSISTANT \[\d+ tok\] "Evidence for the planner\.\\nSecond line\."$/);
     assert.deepEqual(manager.getEntries(), entriesBefore);
     assert.equal(faux.getPendingResponseCount(), 1);
     await session.prompt("/reconstruct focus on evidence");
@@ -310,8 +319,8 @@ test("dropping a tool call preserves the unlisted result as history", async () =
     assert.match(outcome, /Context reconstructed: 5 entries dropped, 0 entries truncated; 3 entries kept, 1 summary written/);
     assert.doesNotMatch(userText(outgoing), /Check the record\./);
     assert.doesNotMatch(userText(outgoing), /Temporary note/);
-    assert.match(userText(outgoing), /\[Tool result: lookup\]\n.+/);
-    assert.match(userText(outgoing), /<context_summary_message role="summary">\nCheck the record later\.\n<\/context_summary_message>/);
+    assert.match(userText(outgoing), /<context_message role="toolresult" tool="lookup">\n.+\n<\/context_message>/);
+    assert.match(userText(outgoing), /<context_message role="summary">\nCheck the record later\.\n<\/context_message>/);
     assert.equal(outgoing.messages.some((message) => message.role === "toolResult"), false);
   } finally {
     session.dispose();
@@ -337,7 +346,7 @@ test("retries a result deletion that would reformat a call before start", async 
     await session.prompt("/reconstruct");
     assert.ok(chat.some((line) => /asking for a new plan/i.test(line)));
     await session.prompt("Continue.");
-    assert.match(answerText(outgoing), /\[Tool call\] lookup \{\}/);
+    assert.match(answerText(outgoing), /<context_message role="toolcall" tool="lookup">\n\{\}\n<\/context_message>/);
     assert.equal(outgoing.messages.some((message) => message.role === "toolResult"), false);
     assert.doesNotMatch(userText(outgoing), /Discard this draft/);
   } finally {
@@ -451,7 +460,7 @@ test("opaque THINK rows show only provider text, when available, in the planning
   }
 });
 
-test("automatic reconstruction sends a summary in place of opaque THINK", async () => {
+test("automatic reconstruction replaces opaque THINK with history in the assistant message", async () => {
   const seed = await fixture(false);
   seed.session.dispose();
   const model = seed.faux.getModel();
@@ -480,13 +489,12 @@ test("automatic reconstruction sends a summary in place of opaque THINK", async 
     faux.setResponses([reply, reply, reply, reply]);
     await session.prompt("follow-up request");
     assert.ok(outgoing);
-    assert.equal(userText(outgoing),
-      'original request\n<context_summary_message role="summary">\nThe cache key was verified.\n</context_summary_message>\nfollow-up request',
-      chat.at(-1));
-    assert.equal(answerText(outgoing), "Answer to preserve.");
+    assert.equal(userText(outgoing), "original request\nfollow-up request", chat.at(-1));
+    assert.equal(answerText(outgoing),
+      '<context_message role="think">\nThe cache key was verified.\n</context_message>\nAnswer to preserve.');
     assert.equal(outgoing.messages.some((message) =>
       message.role === "assistant" && message.content.some((block) => block.type === "thinking")), false);
-    assert.match(chat.at(-1) ?? "", /1 summary written; -1976 tokens/);
+    assert.match(chat.at(-1) ?? "", /0 summaries written; -19\d{2} tokens/);
     assert.deepEqual(errors, []);
   } finally {
     session.dispose();
@@ -526,7 +534,7 @@ test("an isolated format retry sends the same guide and full conversation with t
     assert.deepEqual(initial.messages.map((message) => message.role), ["system", "user", "assistant", "user"]);
     assert.deepEqual(initial.messages[1], first.messages[1]);
     assert.equal(answerText(initial), LONG_ANSWER);
-    assert.match(hintText(initial), /^User focus: "keep the evidence"\n\nCompaction Hint:/);
+    assert.match(hintText(initial), /^User focus: "keep the evidence"\n/);
     assert.doesNotMatch(hintText(initial), /Previous attempt rejected|Previous edit plan/);
     assert.deepEqual(retry.messages.slice(0, -1), initial.messages.slice(0, -1));
     assert.equal(hintText(retry), `${hintText(initial)}\n\nPrevious edit plan:\n${broken}\n\nPrevious attempt rejected: The first line must be #N start.`);
@@ -537,7 +545,7 @@ test("an isolated format retry sends the same guide and full conversation with t
     assert.deepEqual(requests[3].messages[0], requests[0].messages[0]);
     assert.equal(answerText(requests[3]), "");
     assert.equal(userText(requests[3]),
-      '<context_summary_message role="summary">\nThe earlier exchange is complete.\n</context_summary_message>\ncontinue');
+      '<context_message role="summary">\nThe earlier exchange is complete.\n</context_message>\ncontinue');
   } finally {
     session.dispose();
   }
@@ -558,6 +566,7 @@ test("planning honors Pi's image setting for images already in the conversation"
     assert.deepEqual(request.messages[1], {
       role: "user", timestamp: 1, content: [fauxText("Inspect the attachment."), fauxText("Image reading is disabled.")],
     });
+    assert.match(hintText(request), /^#1 USER \[\d+ tok\] \[1 images\]/m);
     assert.deepEqual(errors, []);
   } finally {
     session.dispose();

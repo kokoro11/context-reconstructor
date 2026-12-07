@@ -179,7 +179,7 @@ test("manual reconstruction protects configured roles and both entries for the n
     assert.match(chat.at(-1) ?? "", /Context reconstructed: 3 entries dropped, 0 entries truncated; 6 entries kept, 0 summaries written/);
     await session.prompt("Continue.");
     assert.equal(userText(outgoing),
-      'Keep the request.\n<context_summary_message role="summary">\nKeep the summary.\n</context_summary_message>\nContinue.');
+      'Keep the request.\n<context_message role="summary">\nKeep the summary.\n</context_message>\nContinue.');
     assert.equal(answerText(outgoing), "Keep the answer.");
     const history = outgoing.messages.flatMap((message) => message.role === "assistant"
       ? message.content.filter((block) => block.type === "toolCall")

@@ -86,7 +86,7 @@ test("the default tree shows the reconstruction checkpoint and selection restore
     assert.equal(answerText(outgoing[0]), original);
     assert.doesNotMatch(userText(outgoing[0]), /Carry this fact/);
     assert.equal(answerText(outgoing[1]), "Edited evidence.");
-    assert.match(userText(outgoing[1]), /<context_summary_message role="summary">\nCarry this fact\./);
+    assert.match(userText(outgoing[1]), /<context_message role="summary">\nCarry this fact\./);
     assert.doesNotMatch(userText(outgoing[1]), /Continue without edits/);
     assert.equal(faux.getPendingResponseCount(), 0);
 

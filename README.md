@@ -66,7 +66,7 @@ Planning follows Pi's model settings, transport, timeouts, and retry settings. `
 
 Past tool calls and results remain in the planning conversation in both modes. On a retry, the final message also contains the previous script, when available, and the error.
 
-The edit index shows roles, estimated token counts, and previews of up to 128 UTF-8 bytes per entry. The protected `#0 SYSTEM` row is omitted; other entries keep their indices. Index numbers are temporary and may change after reconstruction. The model submits instructions like these:
+The edit index shows roles, estimated token counts, `[n images]` for entries with images, and previews of up to 128 UTF-8 bytes per entry. The protected `#0 SYSTEM` row is omitted; other entries keep their indices. Index numbers are temporary and may change after reconstruction. The model submits instructions like these:
 
 ```text
 #3 start
@@ -84,13 +84,13 @@ The model replies with the Edit-Script as plain text. The extension validates it
 - `#N start` preserves every earlier entry exactly, giving the provider a stable prefix for prompt caching.
 - `keep` retains the original entry, and `drop` removes the selected entries.
 - `drop_all_think n` is optional and may appear once, immediately after `start`. It removes unprotected `THINK` blocks above `n` tokens from the start index onward. Use a nonnegative integer. `keep` and text replacements take precedence.
-- `truncate` takes a nonnegative integer, `:text`, or text in matching single quotes, double quotes, or backticks. A number sets the UTF-8 byte limit per entry, excluding the truncation marker. `:text` runs to the end of the line and takes quotes and backslashes literally. Quoted strings accept escapes such as `\n` for a newline. Text replaces one entry or replaces a range's editable entries with one summary at the first editable slot.
-- `THINK` entries stay whole. Numeric `truncate` drops a `THINK` entry when its indexed token count exceeds the specified limit. Text replacement turns even a single `THINK` entry into a `SUMMARY`. An opaque `THINK` entry shows a preview only if the provider supplies readable text.
+- `truncate` takes a nonnegative integer, `:text`, or text in matching single quotes, double quotes, or backticks. A number sets the UTF-8 byte limit per entry, excluding the truncation marker. `:text` runs to the end of the line and takes quotes and backslashes literally. Quoted strings accept escapes such as `\n` for a newline. Text replaces one entry or replaces a range's editable entries with one summary at the first editable slot. Both numeric and text truncation remove all images from the edited entries in the model's context.
+- Numeric `truncate` drops a `THINK` entry when its indexed token count exceeds the specified limit. A text replacement for a single `THINK` entry stays in the assistant message as `<context_message role="think">` history. An opaque `THINK` entry shows a preview only if the provider supplies readable text.
 - `summary>` appends a multiline summary. Previous summaries appear in the next index and can be edited again.
 - `<<<fail_current_reconstruct>>>` anywhere in the script, including in a replacement or summary, rejects the entire draft and asks for a fresh plan with the history index.
 
-Reconstruction summaries are sent as `user` messages wrapped in `<context_summary_message role="summary">` and `</context_summary_message>`.
+Reconstruction summaries are sent as `user` messages wrapped in `<context_message role="summary">` and `</context_message>`.
 
-You can drop a call, its result, or linked signed thinking separately. The surviving calls and results keep their content and are sent as ordinary history. If that would change an entry before `start`, the draft is rejected and the model is asked to move `start` earlier or keep the exchange intact.
+You can drop a call, its result, or linked signed thinking separately. Calls and results that need to leave a native tool exchange keep their content in `<context_message>` blocks with `role="toolcall"` or `role="toolresult"` and a `tool="name"` attribute. If that would change an entry before `start`, the draft is rejected and the model is asked to move `start` earlier or keep the exchange intact.
 
 Unlisted entries stay intact unless `drop_all_think` applies. Use `#N op` or `#N~M op` for indexed edits, in ascending order without overlap. Ranges skip protected entries and edit the rest. Edits aimed solely at protected entries and malformed instructions reject the entire draft. Skipped edits report the line, target, and reason. Automatic reconstruction also protects the latest user message and applies only edits that reduce the estimated context size.

@@ -51,7 +51,7 @@ export function resolvePlan(
         edits.set(row.key, null);
       } else if (op === "replace") {
         const { text, range } = instruction;
-        edits.set(row.key, range || row.role === "SUMMARY" || row.role === "THINK" ? { text, summary: true } : { text });
+        edits.set(row.key, range || row.role === "SUMMARY" ? { text, summary: true } : { text });
         replaced = true;
       } else if (row.role === "THINK") {
         if (rowTokens(row) > Math.min(instruction.limit, dropThinkLimit ?? instruction.limit)) edits.set(row.key, null);

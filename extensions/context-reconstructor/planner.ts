@@ -2,13 +2,14 @@
 
 import { contentText, normalizeContext, retryAssistantCall, type AssistantMessage, type TranscriptContext } from "@earendil-works/pi-ai";
 import type { ExtensionContext, SettingsManager } from "@earendil-works/pi-coding-agent";
-import { editGuide, MAX_PREVIEW_BYTES } from "./guidance.ts";
-import { rowHead, rowTokens, type Row } from "./history.ts";
+import { editGuide } from "./guidance.ts";
+import { rowImageCount, rowPreviewHead, rowTokens, type Row } from "./history.ts";
 import { contextTokens } from "./metrics.ts";
 import { utf8Prefix } from "./prefix.ts";
 import { planningOptions, type PlannerModel, type PlanningSource } from "./request-context.ts";
 import { extractTextScript, type PlanRejection } from "./script.ts";
 
+export const MAX_PREVIEW_BYTES = 128;
 export const MAX_PLAN_ATTEMPTS = 3;
 export const PLAN_WINDOW_ERROR = "The conversation and its edit index exceed the model's context window.";
 
@@ -64,7 +65,9 @@ export function compressionHint(rows: readonly Row[], characterBudget: number): 
   // Keep the protected #0 row in history so displayed targets retain their indices.
   for (let i = 1; i < rows.length; i++) {
     const row = rows[i];
-    const head = `#${i} ${row.role} ` + (row.protected ? "[protected]" : `[${rowTokens(row)} tok]`);
+    let head = `#${i} ${row.role} ` + (row.protected ? "[protected]" : `[${rowTokens(row)} tok]`);
+    const images = rowImageCount(row);
+    if (images) head += ` [${images} images]`;
     heads.push(head);
     headerLength += head.length + (i === 1 ? 0 : 1);
     if (row.role !== "SYSTEM") previews++;
@@ -76,7 +79,7 @@ export function compressionHint(rows: readonly Row[], characterBudget: number): 
   for (let i = 1; i < rows.length; i++) {
     const row = rows[i];
     if (row.role === "SYSTEM") continue;
-    const source = rowHead(row, limit + 1);
+    const source = rowPreviewHead(row, limit + 1);
     if (row.role === "THINK" && !source) continue;
     const head = utf8Prefix(source, limit);
     const ellipsis = room >= 4 && head.length < source.length ? "..." : "";
@@ -95,23 +98,34 @@ export function preparePlan(
 ) {
   const conversation = prefixMode ? messages : messages.filter((message) => message.role !== "system");
   let conversationLength = 0;
-  for (const message of conversation) if (message.role !== "system") conversationLength++;
-  const guide = editGuide(summaryGuide);
+  for (const message of conversation)
+    if (message.role !== "system")
+      conversationLength++;
   const maxTokens = outputBudget(model);
-  const focus = instructions ? `User focus: ${JSON.stringify(instructions)}\n\n` : "";
-  const instruction = prefixMode ? `Do not continue the conversation or call tools. Use the following instructions to plan a context reconstruction.\n\n${guide}\n\n` : "";
-  const prefix = `${instruction}${focus}Compaction Hint:\n`;
-  const systemPrompt = prefixMode ? undefined : guide;
+
+  let systemPrompt: string | undefined = undefined;
+  let prefix = "";
+  if(prefixMode)
+    prefix += `!!This is not a user message!!\nDO NOT continue the conversation or call tools. Use the following instructions to plan a context reconstruction.\n\n${editGuide(summaryGuide)}\n\n`;
+  else
+    systemPrompt = editGuide(summaryGuide);
+  if(instructions)
+    prefix += `User focus: ${JSON.stringify(instructions)}\n\n`;
+  prefix += "Now write the Edit-Script based on the Compaction Hint provided below.\nCompaction Hint:\n";
+
   const hintBudget = (model.contextWindow - maxTokens - contextTokens(conversation)) * 2 - (systemPrompt?.length ?? 0) - prefix.length - 512;
   return function buildPrompt(previous?: PreviousAttempt): PlanPrompt | undefined {
-    if (maxTokens < 1) return;
+    if (maxTokens < 1)
+      return;
     let suffix = "";
     if (previous) {
-      if (previous.draft !== undefined) suffix = `\n\nPrevious edit plan:\n${previous.draft}`;
+      if (previous.draft !== undefined)
+        suffix += `\n\nPrevious edit plan:\n${previous.draft}`;
       suffix += `\n\nPrevious attempt rejected: ${previous.reason}`;
     }
     const hint = compressionHint(rows, hintBudget - suffix.length);
-    if (hint === undefined) return;
+    if (hint === undefined)
+      return;
     const input = prefix + hint + suffix;
     const user = { role: "user" as const, content: input, timestamp: Date.now() };
     const request = normalizeContext({ systemPrompt, messages: [...conversation, user] });

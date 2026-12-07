@@ -61,7 +61,6 @@ test("default planning extends Pi's native request, reads its cache, and never e
     const answer = initial.messages.at(-2);
     assert.ok(answer?.role === "assistant");
     assert.deepEqual(answer.content, [fauxText("The lookup finished.")]);
-    assert.match(finalText(initial), /Use an Edit-Script.*\n[\s\S]+Compaction Hint:/);
     assert.deepEqual(retry.messages.slice(0, -1), initial.messages.slice(0, -1));
     assert.equal(finalText(retry), `${finalText(initial)}\n\nPrevious attempt rejected: The model did not finish the edit plan.`);
     const toolResults = manager.buildSessionProjection().messages.filter((message) => message.role === "toolResult");

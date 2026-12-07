@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage, TextContent } from "@earendil-works/pi-ai";
 import { estimateTokens, type SessionProjection } from "@earendil-works/pi-coding-agent";
+import { historyText, toolResultHistory } from "./history-markup.ts";
 
 export const RECORD_TYPE = "context-reconstructor";
 type AssistantBlock = AssistantMessage["content"][number];
@@ -208,9 +209,7 @@ export function rowHead(row: Row, limit: number): string {
   const { block, message } = row;
   if (block?.type === "text") return block.text.slice(0, limit);
   if (block?.type === "thinking") return thinkingText(block).slice(0, limit);
-  if (block?.type === "toolCall") {
-    return `${block.name} ${JSON.stringify(block.arguments).slice(0, limit)}`.slice(0, limit);
-  }
+  if (block?.type === "toolCall") return JSON.stringify(block.arguments).slice(0, limit);
   switch (message.role) {
     case "assistant": return "";
     case "branchSummary":
@@ -221,6 +220,26 @@ export function rowHead(row: Row, limit: number): string {
     }
     default: return contentHead(message.content, limit);
   }
+}
+
+export function rowPreviewHead(row: Row, limit: number): string {
+  if (row.role === "TOOLCALL" && row.block?.type === "toolCall") {
+    const prefix = `${row.block.name} `.slice(0, limit);
+    return prefix + rowHead(row, limit - prefix.length);
+  }
+  return rowHead(row, limit);
+}
+
+export function rowImageCount({ edit, message }: Row): number {
+  // Edits replace the original content with text, even when a preview includes "[image]".
+  if (edit || (message.role !== "user" && message.role !== "toolResult" && message.role !== "custom")) return 0;
+  const { content } = message;
+  if (typeof content === "string") return 0;
+  let count = 0;
+  for (let i = 0; i < content.length; i++) {
+    if (content[i].type === "image") count++;
+  }
+  return count;
 }
 
 export function rowTokens(row: Row): number {
@@ -254,7 +273,7 @@ export function renderHistory(rows: readonly Row[], { changes, summary, detached
   const addSummary = (body: string, timestamp: number) => {
     messages.push({
       role: "user",
-      content: [{ type: "text", text: `<context_summary_message role="summary">\n${body}\n</context_summary_message>` }],
+      content: [{ type: "text", text: historyText("SUMMARY", body) }],
       timestamp,
     });
   };
@@ -271,12 +290,13 @@ export function renderHistory(rows: readonly Row[], { changes, summary, detached
         flush();
         assistant = message;
       }
-      if (edit) {
-        const label = row.role === "THINK" ? "[Thinking] " : row.role === "TOOLCALL" ? "[Tool call] " : "";
-        blocks.push({ type: "text", text: label + edit.text });
+      if (block.type === "toolCall" && (edit || asHistory)) {
+        const body = edit?.text ?? JSON.stringify(block.arguments);
+        blocks.push({ type: "text", text: historyText("TOOLCALL", body, block.name) });
         unchanged = false;
-      } else if (asHistory && block.type === "toolCall") {
-        blocks.push({ type: "text", text: `[Tool call] ${block.name} ${JSON.stringify(block.arguments)}` });
+      } else if (edit) {
+        const text = block.type === "thinking" ? historyText("THINK", edit.text) : edit.text;
+        blocks.push({ type: "text", text });
         unchanged = false;
       } else {
         blocks.push(block);
@@ -289,21 +309,20 @@ export function renderHistory(rows: readonly Row[], { changes, summary, detached
       addSummary(edit.text, message.timestamp);
     } else if (row.role === "SUMMARY" && message.role === "custom" && typeof message.content === "string") {
       addSummary(message.content, message.timestamp);
-    } else if (asHistory && message.role === "toolResult") {
-      const heading: TextContent = { type: "text", text: `[Tool result: ${message.toolName}]\n` };
+    } else if (message.role === "toolResult" && (asHistory || (edit && !calls.has(message.toolCallId)))) {
       messages.push({
         role: "custom", customType: RECORD_TYPE, display: false, timestamp: message.timestamp,
-        content: edit ? [heading, { type: "text", text: edit.text }] : [heading, ...message.content],
+        content: toolResultHistory(message.toolName, edit?.text ?? message.content),
       });
     } else if (!edit) {
       messages.push(message);
     } else if (message.role === "user" || message.role === "custom") {
       messages.push({ ...message, content: edit.text });
-    } else if (message.role === "assistant" || (message.role === "toolResult" && calls.has(message.toolCallId))) {
+    } else if (message.role === "assistant" || message.role === "toolResult") {
       messages.push({ ...message, content: [{ type: "text", text: edit.text }] });
     } else {
       messages.push({
-        role: "custom", customType: RECORD_TYPE, content: `[${row.role}]\n${edit.text}`, display: false, timestamp: message.timestamp,
+        role: "custom", customType: RECORD_TYPE, content: historyText(row.role, edit.text), display: false, timestamp: message.timestamp,
       });
     }
   }
