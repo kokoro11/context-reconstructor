@@ -24,6 +24,8 @@ export interface RecordData {
   version: 1;
   edits: [key: string, edit: Edit][];
   summary?: string;
+  /** Range summaries are inserted after the named row, even when that row is dropped. */
+  rangeSummaries?: [after: string, text: string][];
   /** The model's proposal, shown in chat and never replayed as context. */
   script?: string;
   /** Tool entries replayed as history, with their original payloads intact. */
@@ -68,6 +70,9 @@ export function readRecord(value: unknown): RecordData | undefined {
   const record = value as Partial<RecordData> | null;
   if (record?.version !== 1 || !Array.isArray(record.edits) ||
       (record.summary !== undefined && typeof record.summary !== "string") ||
+      (record.rangeSummaries !== undefined && (!Array.isArray(record.rangeSummaries) ||
+        !record.rangeSummaries.every((entry) => Array.isArray(entry) &&
+          typeof entry[0] === "string" && typeof entry[1] === "string"))) ||
       (record.warning !== undefined && typeof record.warning !== "string") ||
       (record.detached !== undefined && (!Array.isArray(record.detached) ||
         !record.detached.every((key) => typeof key === "string"))) ||
@@ -105,6 +110,8 @@ export function indexHistory(projection: HistoryProjection, request?: readonly A
   const edits = new Map<string, Edit>();
   const detached = new Set<string>();
   const tails = new Map<string, string>();
+  type IndexedSummary = [key: string, text: string];
+  let ranges: Map<string, IndexedSummary[]> | undefined;
   for (const { sourceEntry } of projection.entries) {
     if (sourceEntry.type !== "custom" || sourceEntry.customType !== RECORD_TYPE) continue;
     const record = readRecord(sourceEntry.data);
@@ -112,13 +119,23 @@ export function indexHistory(projection: HistoryProjection, request?: readonly A
     for (const [key, edit] of record.edits) edits.set(key, edit);
     if (record.detached) for (const key of record.detached) detached.add(key);
     if (record.summary) tails.set(sourceEntry.id, record.summary);
+    if (record.rangeSummaries) {
+      ranges ??= new Map();
+      for (let i = 0; i < record.rangeSummaries.length; i++) {
+        const [after, text] = record.rangeSummaries[i];
+        const inserted: IndexedSummary = [`${sourceEntry.id}:range:${i}`, text];
+        const siblings = ranges.get(after);
+        if (siblings) siblings.push(inserted);
+        else ranges.set(after, [inserted]);
+      }
+    }
   }
 
   const rows: Row[] = [];
   let messageIndex = 0;
   let pendingResults: Set<string> | undefined;
   let queuedTails: [key: string, message: AgentMessage][] | undefined;
-  const add = (key: string, role: Role, message: AgentMessage, block?: AssistantBlock, reasoningTokens?: number) => {
+  const addRow = (key: string, role: Role, message: AgentMessage, block?: AssistantBlock, reasoningTokens?: number) => {
     const protectedRow = role === "SYSTEM";
     const edit = protectedRow ? undefined : edits.get(key);
     if (edit === null) return;
@@ -126,6 +143,23 @@ export function indexHistory(projection: HistoryProjection, request?: readonly A
       key, role: edit?.summary ? "SUMMARY" : role, protected: protectedRow, message, block, edit,
       detached: detached.has(key), reasoningTokens,
     });
+  };
+  const add = (key: string, role: Role, message: AgentMessage, block?: AssistantBlock, reasoningTokens?: number) => {
+    addRow(key, role, message, block, reasoningTokens);
+    if (!ranges?.size) return;
+    const pending = ranges.get(key);
+    if (!pending) return;
+    ranges.delete(key);
+    // Reuse the anchor's list as a stack. Visit newer siblings first, even if an anchor now drops out.
+    while (pending.length) {
+      const [inserted, text] = pending.pop()!;
+      addRow(inserted, "SUMMARY", summaryMessage(text, message.timestamp));
+      const nested = ranges.get(inserted);
+      if (nested) {
+        ranges.delete(inserted);
+        for (let i = 0; i < nested.length; i++) pending.push(nested[i]);
+      }
+    }
   };
   const flushTails = () => {
     if (!queuedTails) return;
@@ -254,10 +288,13 @@ export function rowTokens(row: Row): number {
 export interface RenderOptions {
   changes?: ReadonlyMap<string, Edit>;
   summary?: string;
+  rangeSummaries?: ReadonlyMap<string, string>;
   detached?: ReadonlySet<string>;
 }
 
-export function renderHistory(rows: readonly Row[], { changes, summary, detached }: RenderOptions = {}): AgentMessage[] {
+export function renderHistory(
+  rows: readonly Row[], { changes, summary, rangeSummaries, detached }: RenderOptions = {},
+): AgentMessage[] {
   const messages: AgentMessage[] = [];
   const calls = new Set<string>();
   let assistant: AssistantMessage | undefined;
@@ -282,10 +319,9 @@ export function renderHistory(rows: readonly Row[], { changes, summary, detached
     if (row.key === "system") continue; // The synthetic index row was never sent by Pi.
     const change = changes?.get(row.key);
     const edit = change === undefined ? row.edit : change;
-    if (edit === null) continue;
     const asHistory = row.detached || detached?.has(row.key);
     const { message, block } = row;
-    if (message.role === "assistant" && block && row.role !== "SUMMARY" && !edit?.summary) {
+    if (edit !== null && message.role === "assistant" && block && row.role !== "SUMMARY" && !edit?.summary) {
       if (assistant !== message) {
         flush();
         assistant = message;
@@ -302,28 +338,33 @@ export function renderHistory(rows: readonly Row[], { changes, summary, detached
         blocks.push(block);
         if (block.type === "toolCall") calls.add(block.id);
       }
-      continue;
+    } else if (edit !== null) {
+      flush();
+      if (edit && (row.role === "SUMMARY" || edit.summary)) {
+        addSummary(edit.text, message.timestamp);
+      } else if (row.role === "SUMMARY" && message.role === "custom" && typeof message.content === "string") {
+        addSummary(message.content, message.timestamp);
+      } else if (message.role === "toolResult" && (asHistory || (edit && !calls.has(message.toolCallId)))) {
+        messages.push({
+          role: "custom", customType: RECORD_TYPE, display: false, timestamp: message.timestamp,
+          content: toolResultHistory(message.toolName, edit?.text ?? message.content),
+        });
+      } else if (!edit) {
+        messages.push(message);
+      } else if (message.role === "user" || message.role === "custom") {
+        messages.push({ ...message, content: edit.text });
+      } else if (message.role === "assistant" || message.role === "toolResult") {
+        messages.push({ ...message, content: [{ type: "text", text: edit.text }] });
+      } else {
+        messages.push({
+          role: "custom", customType: RECORD_TYPE, content: historyText(row.role, edit.text), display: false, timestamp: message.timestamp,
+        });
+      }
     }
-    flush();
-    if (edit && (row.role === "SUMMARY" || edit.summary)) {
-      addSummary(edit.text, message.timestamp);
-    } else if (row.role === "SUMMARY" && message.role === "custom" && typeof message.content === "string") {
-      addSummary(message.content, message.timestamp);
-    } else if (message.role === "toolResult" && (asHistory || (edit && !calls.has(message.toolCallId)))) {
-      messages.push({
-        role: "custom", customType: RECORD_TYPE, display: false, timestamp: message.timestamp,
-        content: toolResultHistory(message.toolName, edit?.text ?? message.content),
-      });
-    } else if (!edit) {
-      messages.push(message);
-    } else if (message.role === "user" || message.role === "custom") {
-      messages.push({ ...message, content: edit.text });
-    } else if (message.role === "assistant" || message.role === "toolResult") {
-      messages.push({ ...message, content: [{ type: "text", text: edit.text }] });
-    } else {
-      messages.push({
-        role: "custom", customType: RECORD_TYPE, content: historyText(row.role, edit.text), display: false, timestamp: message.timestamp,
-      });
+    const inserted = rangeSummaries?.get(row.key);
+    if (inserted !== undefined) {
+      flush();
+      addSummary(inserted, row.message.timestamp);
     }
   }
   flush();

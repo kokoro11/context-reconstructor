@@ -28,6 +28,7 @@ export function resolvePlan(
   if ("reason" in parsed) return parsed;
   const { start, instructions, dropThinkLimit, summary, skipped } = parsed;
   const edits = new Map<string, Edit>();
+  let rangeSummaries: Map<string, string> | undefined;
   let next = start;
   const dropThinkingBefore = (end: number) => {
     if (dropThinkLimit === undefined) return;
@@ -43,16 +44,17 @@ export function resolvePlan(
     dropThinkingBefore(from);
     next = to + 1;
     if (op === "keep") continue;
-    let replaced = false;
+    if (op === "replace" && instruction.range) {
+      (rangeSummaries ??= new Map()).set(rows[to].key, instruction.text);
+    }
     for (let i = from; i <= to; i++) {
       const row = rows[i];
       if (row.protected) continue;
-      if (op === "drop" || (op === "replace" && replaced)) {
+      if (op === "drop" || (op === "replace" && instruction.range)) {
         edits.set(row.key, null);
       } else if (op === "replace") {
-        const { text, range } = instruction;
-        edits.set(row.key, range || row.role === "SUMMARY" ? { text, summary: true } : { text });
-        replaced = true;
+        const { text } = instruction;
+        edits.set(row.key, row.role === "SUMMARY" ? { text, summary: true } : { text });
       } else if (row.role === "THINK") {
         if (rowTokens(row) > Math.min(instruction.limit, dropThinkLimit ?? instruction.limit)) edits.set(row.key, null);
       } else {
@@ -64,11 +66,18 @@ export function resolvePlan(
   dropThinkingBefore(rows.length);
 
   if (edits.size || summary) {
-    const toolHistory = edits.size ? planToolHistory(rows, edits, start) : {};
+    const toolHistory = edits.size ? planToolHistory(rows, edits, start, rangeSummaries) : {};
     if ("reason" in toolHistory) return toolHistory;
     const { detached } = toolHistory;
-    const stats = measureReconstruction(rows, { changes: edits, summary, detached: detached && new Set(detached) }, originalEstimate);
-    return { record: { version: 1, edits: [...edits], summary, detached, warning: skipped, stats } };
+    const stats = measureReconstruction(rows, {
+      changes: edits, summary, rangeSummaries, detached: detached && new Set(detached),
+    }, originalEstimate);
+    return {
+      record: {
+        version: 1, edits: [...edits], summary, rangeSummaries: rangeSummaries && [...rangeSummaries],
+        detached, warning: skipped, stats,
+      },
+    };
   }
   if (skipped) return { reason: skipped, retry: true };
   return { reason: "The model chose to keep all entries." };

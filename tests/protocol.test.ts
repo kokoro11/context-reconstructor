@@ -212,9 +212,10 @@ test("truncate takes all text after the colon up to the end of the line, includi
   const plan = resolveEdits(`#1 start\r\n#1 truncate :${text}\r\n#5~6 truncate :${text}`, rows);
   assert.deepEqual(plan.edits, [
     [rows[1].key, { text }],
-    [rows[5].key, { text, summary: true }],
+    [rows[5].key, null],
     [rows[6].key, null],
   ]);
+  assert.deepEqual(plan.rangeSummaries, [[rows[6].key, text]]);
 });
 
 test("quoted and colon replacements can appear in the same script", () => {
@@ -228,13 +229,14 @@ test("quoted and colon replacements can appear in the same script", () => {
     const plan = resolveEdits(`#1 start\n#1 truncate :C:\\repo\n#5~6 truncate ${literal}`, rows);
     assert.deepEqual(plan.edits, [
       [rows[1].key, { text: "C:\\repo" }],
-      [rows[5].key, { text, summary: true }],
+      [rows[5].key, null],
       [rows[6].key, null],
     ], literal);
+    assert.deepEqual(plan.rangeSummaries, [[rows[6].key, text]], literal);
   }
 });
 
-test("range replacements occupy the first slot, and prior summaries can be changed or dropped", () => {
+test("prior range and tail summaries can be changed or dropped", () => {
   const session = history();
   const original = session.getLeafId()!;
   const apply = (script: string) => {
@@ -249,11 +251,37 @@ test("range replacements occupy the first slot, and prior summaries can be chang
   assert.equal(summary.role, "user");
   assert.deepEqual(summary.content,
     [fauxText('<context_message role="summary">\nrevised tool work\n</context_message>')]);
+  const third = apply('#2 start\n#2~2 truncate :Updated checkpoint.');
+  const revised = renderHistory(third)[2];
+  assert.equal(revised.role, "user");
+  assert.deepEqual(revised.content,
+    [fauxText('<context_message role="summary">\nUpdated checkpoint.\n</context_message>')]);
   session.branch(original);
   assert.equal(indexHistory(session.buildSessionProjection())?.some((row) => row.role === "SUMMARY"), false);
 });
 
-test("drop and truncate ranges leave protected entries in order", () => {
+test("a range summary follows the range end, including any protected entries", () => {
+  for (const protectedIndex of [4, 5]) {
+    const session = SessionManager.inMemory(process.cwd());
+    session.appendMessage({ role: "system", timestamp: 0, content: "initial instructions" });
+    for (let i = 1; i <= 6; i++) {
+      session.appendMessage({
+        role: i === protectedIndex ? "system" : "user", timestamp: i, content: `entry ${i}`,
+      });
+    }
+    const rows = indexHistory(session.buildSessionProjection());
+    session.appendCustomEntry(RECORD_TYPE, resolveEdits("#3 start\n#3~5 truncate :Range summary.", rows));
+    const updated = indexHistory(session.buildSessionProjection());
+    assert.deepEqual(updated.map((row) => row.role), ["SYSTEM", "USER", "USER", "SYSTEM", "SUMMARY", "USER"]);
+    const [protectedMessage, summary, next] = renderHistory(updated).slice(3);
+    assert.equal(protectedMessage, rows[protectedIndex].message);
+    assert.equal(summary.role, "user");
+    assert.deepEqual(summary.content, [fauxText('<context_message role="summary">\nRange summary.\n</context_message>')]);
+    assert.equal(next, rows[6].message);
+  }
+});
+
+test("drop and numeric truncate ranges leave protected entries in order", () => {
   const session = SessionManager.inMemory(process.cwd());
   session.appendMessage({ role: "system", timestamp: 1, content: "first instructions" });
   session.appendMessage({ role: "user", timestamp: 2, content: "original request" });
@@ -275,15 +303,6 @@ test("drop and truncate ranges leave protected entries in order", () => {
   assert.equal(update, rows[2].message);
   assert.equal(assistant.role, "assistant");
   assert.deepEqual(assistant.content, [fauxText("orig...[TRUNCATED]")]);
-
-  const replaced = apply('#0~3 truncate :The request was answered.');
-  assert.equal(replaced.length, 3);
-  assert.equal(replaced[0], rows[0].message);
-  assert.equal(replaced[1].role, "user");
-  assert.deepEqual(replaced[1].content, [
-    fauxText('<context_message role="summary">\nThe request was answered.\n</context_message>'),
-  ]);
-  assert.equal(replaced[2], rows[2].message);
 });
 
 test("range edits accept optional spaces and a second index marker", () => {
@@ -291,9 +310,10 @@ test("range edits accept optional spaces and a second index marker", () => {
   for (const target of ["#5~6", "#5~#6", "#5 ~ #6", "#5\t~\t6"]) {
     const plan = resolveEdits(`#5 start\n${target} truncate :Combined evidence.`, rows);
     assert.deepEqual(plan.edits, [
-      [rows[5].key, { text: "Combined evidence.", summary: true }],
+      [rows[5].key, null],
       [rows[6].key, null],
     ], target);
+    assert.deepEqual(plan.rangeSummaries, [[rows[6].key, "Combined evidence."]], target);
   }
 });
 
@@ -357,7 +377,7 @@ test("bulk removal of signed THINK preserves its tool exchange as ordinary histo
   assert.deepEqual(renderHistory(rows, { changes: new Map(dropped.edits) }), [rows[1].message]);
 
   const plan = resolveEdits('#2 start\n#2~4 truncate :Verified the result.', rows);
-  const [user, summary] = renderHistory(rows, { changes: new Map(plan.edits) });
+  const [user, summary] = renderHistory(rows, { changes: new Map(plan.edits), rangeSummaries: new Map(plan.rangeSummaries) });
   assert.equal(user, rows[1].message);
   assert.equal(summary.role, "user");
   assert.deepEqual(summary.content,
@@ -491,7 +511,7 @@ test("editing a result in place preserves its native tool call", () => {
   assert.deepEqual(result.content, [{ type: "text", text: "shorter result" }]);
 });
 
-test("parallel tool history keeps surviving entries in order after a partial drop", () => {
+function parallelTools() {
   const session = SessionManager.inMemory(process.cwd());
   session.appendMessage({ role: "user", timestamp: 1, content: "do both jobs" });
   session.appendMessage(fauxAssistantMessage([
@@ -503,6 +523,11 @@ test("parallel tool history keeps surviving entries in order after a partial dro
       content: [{ type: "text", text: toolCallId }],
     });
   }
+  return session;
+}
+
+test("parallel tool history keeps surviving entries in order after a partial drop", () => {
+  const session = parallelTools();
   const rows = indexHistory(session.buildSessionProjection());
   const drop = resolveEdits("#2 start\n#2 drop\n#4 drop", rows);
   const result = renderHistory(rows, { changes: new Map(drop.edits) });
@@ -518,6 +543,20 @@ test("parallel tool history keeps surviving entries in order after a partial dro
   assert.deepEqual(firstResult.content, [fauxText('<context_message role="toolresult" tool="first">\nfirst\n</context_message>')]);
   assert.equal(secondResult.role, "custom");
   assert.deepEqual(secondResult.content, [fauxText('<context_message role="toolresult" tool="second">\nsecond\n</context_message>')]);
+});
+
+test("a range summary after a dropped result keeps the surviving tool exchange as history", () => {
+  const session = parallelTools();
+  const rows = indexHistory(session.buildSessionProjection());
+  const record = resolveEdits("#2 start\n#2 drop\n#4~4 truncate :First tool finished.", rows);
+  session.appendCustomEntry(RECORD_TYPE, record);
+  const [, call, summary, result] = renderHistory(indexHistory(session.buildSessionProjection()));
+  assert.equal(call.role, "assistant");
+  assert.deepEqual(call.content, [fauxText('<context_message role="toolcall" tool="second">\n{}\n</context_message>')]);
+  assert.equal(summary.role, "user");
+  assert.deepEqual(summary.content, [fauxText('<context_message role="summary">\nFirst tool finished.\n</context_message>')]);
+  assert.equal(result.role, "custom");
+  assert.deepEqual(result.content, [fauxText('<context_message role="toolresult" tool="second">\nsecond\n</context_message>')]);
 });
 
 test("does not use positional edits on a transcript changed by another extension", () => {

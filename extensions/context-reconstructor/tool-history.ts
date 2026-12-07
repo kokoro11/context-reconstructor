@@ -4,7 +4,7 @@ import type { Edit, Row } from "./history.ts";
 import type { PlanRejection } from "./script.ts";
 
 export function planToolHistory(
-  rows: readonly Row[], edits: ReadonlyMap<string, Edit>, start: number,
+  rows: readonly Row[], edits: ReadonlyMap<string, Edit>, start: number, rangeSummaries?: ReadonlyMap<string, string>,
 ): { detached?: string[] } | PlanRejection {
   let keys: string[] | undefined;
   for (let i = 0; i < rows.length;) {
@@ -15,11 +15,13 @@ export function planToolHistory(
     }
     const calls = new Map<string, { index: number; result?: number }>();
     let changedSignedThinking = false;
+    let firstSignedThinking = -1;
     while (i < rows.length && rows[i].message === assistant) {
       const { key, block, edit, detached } = rows[i];
       if (block?.type === "toolCall" && !edit && !detached) calls.set(block.id, { index: i });
-      if (block?.type === "thinking" && block.thinkingSignature && !edit && edits.has(key)) {
-        changedSignedThinking = true;
+      if (block?.type === "thinking" && block.thinkingSignature && !edit) {
+        if (edits.has(key)) changedSignedThinking = true;
+        else if (firstSignedThinking === -1) firstSignedThinking = i;
       }
       i++;
     }
@@ -60,8 +62,14 @@ export function planToolHistory(
     // If either changes, replay the surviving pairs as history in the same order.
     let detachBatch = changedSignedThinking;
     if (!detachBatch && firstNativeCall !== -1) {
-      for (let j = firstNativeCall + 1; j < lastNativeResult; j++) {
+      const first = firstSignedThinking === -1 ? firstNativeCall : Math.min(firstNativeCall, firstSignedThinking);
+      for (let j = first; j < lastNativeResult; j++) {
         const row = rows[j];
+        if (rangeSummaries?.has(row.key)) {
+          detachBatch = true;
+          break;
+        }
+        if (j <= firstNativeCall) continue;
         const edit = edits.get(row.key);
         if (edit === null) continue;
         if (row.role === "SUMMARY" || edit?.summary ||

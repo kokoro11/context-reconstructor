@@ -86,7 +86,7 @@ test("automatic reconstruction replaces a rejected draft before sending the edit
 });
 
 test("inline and tail summaries stay separate from a single THINK replacement in Pi requests", async () => {
-  const { session, faux, errors } = await fixture(true);
+  const { session, faux, chat, errors } = await fixture(true);
   try {
     let outgoing!: TranscriptContext;
     faux.setResponses([
@@ -108,6 +108,7 @@ test("inline and tail summaries stay separate from a single THINK replacement in
       '<context_message role="think">\nEarlier reasoning.\n</context_message>\nKeep the answer.');
     assert.deepEqual(outgoing.messages.map((message) => message.role),
       ["system", "user", "assistant", "user", "assistant", "user", "user"]);
+    assert.match(chat.at(-1) ?? "", /2 entries dropped, 1 entry truncated; 3 entries kept, 2 summaries written/);
     assert.deepEqual(errors, []);
   } finally {
     session.dispose();

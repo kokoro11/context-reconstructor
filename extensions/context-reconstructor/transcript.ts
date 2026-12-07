@@ -63,9 +63,9 @@ function entryCount(count: number): string {
   return `${count} ${count === 1 ? "entry" : "entries"}`;
 }
 
-function reconstructionStats({ edits, summary, stats }: RecordData): string {
+function reconstructionStats({ edits, summary, rangeSummaries, stats }: RecordData): string {
   let dropped = 0;
-  let summaries = summary ? 1 : 0;
+  let summaries = (rangeSummaries?.length ?? 0) + Number(Boolean(summary));
   for (const [, edit] of edits) {
     if (edit === null) dropped++;
     else if (edit.summary) summaries++;
@@ -80,6 +80,12 @@ function reconstructionStats({ edits, summary, stats }: RecordData): string {
   return `${changes}; ${entryCount(kept)} kept, ${written}; ${delta > 0 ? "+" : ""}${delta} tokens, ${percent}% compressed`;
 }
 
+function reconstructionDetail({ script, rangeSummaries, summary }: RecordData): CardDetail | undefined {
+  if (typeof script === "string") return { kind: "script", text: script };
+  const text = rangeSummaries?.map(([, body]) => body).concat(summary ?? []).join("\n\n") ?? summary;
+  return text ? { kind: "summary", text } : undefined;
+}
+
 export function registerTranscript(pi: ExtensionAPI) {
   pi.registerEntryRenderer<Notice>(NOTICE_TYPE, (entry, options, theme) => {
     const notice = entry.data;
@@ -91,9 +97,7 @@ export function registerTranscript(pi: ExtensionAPI) {
   pi.registerEntryRenderer(RECORD_TYPE, (entry, options, theme) => {
     const record = readRecord(entry.data);
     if (!record) return undefined;
-    const detail: CardDetail | undefined = typeof record.script === "string"
-      ? { kind: "script", text: record.script }
-      : record.summary ? { kind: "summary", text: record.summary } : undefined;
+    const detail = reconstructionDetail(record);
     const status = record.warning ? "Context partially reconstructed" : "Context reconstructed";
     const rate = record.stats?.cacheHitRate;
     const cache = typeof rate === "number" && Number.isFinite(rate) ? ` (CH${(100 * rate).toFixed(1)}%)` : "";

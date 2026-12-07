@@ -36,7 +36,7 @@ Available operations:
 - \`#N keep\`: Retain the selected entries in full.
 - \`#N drop\`: Remove the selected entries.
 - \`#N truncate n\`: Keep up to n UTF-8 bytes from the start of each selected entry. Use a nonnegative integer. For THINK, this drops blocks above n tokens and keep the rest intact.
-- \`#N truncate :text\`: Replace the entry's content with the text after the colon through the end of the line, without escapes. A range becomes one SUMMARY at its first editable slot.
+- \`#N truncate :text\`: Replace the entry's content with the text after the colon through the end of the line, without escapes. \`#N~M truncate :text\` drops the editable entries in the range and inserts one SUMMARY after #M, even if #M is protected or dropped.
   - \`#N truncate "text"\`: You can also wrap replacement text in matching single quotes, double quotes, or backticks. In quoted text, use JSON escapes such as \`\\n\` for a newline, and a backslash to escape the matching delimiter.
   - Both numeric and text \`truncate\` remove all images from entries they edit.
 - \`summary>\`: Optional. Put it at the end. Lines afterwards become the appended summary.
