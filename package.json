@@ -1,7 +1,7 @@
 {
   "name": "context-reconstructor",
-  "version": "1.0.0",
-  "description": "Keep useful Pi context with branch-local edits and summaries",
+  "version": "1.0.1",
+  "description": "An Edit-Script-based context compaction mechanism for Pi that reuses prefix cache",
   "author": "nullish-dev",
   "license": "MIT",
   "homepage": "https://github.com/kokoro11/context-reconstructor#readme",

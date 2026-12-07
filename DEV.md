@@ -1,6 +1,6 @@
 # Development
 
-For installation and commands, start with [README.md](README.md). This guide covers implementation and verification; [releasing](docs/releasing.md) covers package preparation and publication.
+For installation and commands, start with [README.md](README.md).
 
 ## Checks
 

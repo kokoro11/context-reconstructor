@@ -11,4 +11,4 @@ Source filenames below are relative to `extensions/context-reconstructor/`.
 - **Cards, preview, progress, or cancellation:** Read `transcript.ts`, `metrics.ts`, `preview.ts`, `progress.ts`, and `editor-progress.ts`; verify with `tests/pi.test.ts` and `tests/progress.test.ts`.
 - **Tree navigation:** Read `tree.ts` and `tests/tree.test.ts`; checkpoint display must preserve native branch selection and summarization.
 - **Verification:** Use `tests/fixture.ts` for credential-free Pi sessions and follow [the checks](DEV.md#checks).
-- **Documentation or releases:** Keep user guidance in [README.md](README.md) and `docs/settings.md` / `docs/edit-script.md`; keep maintenance procedures in [DEV.md](DEV.md) and [releasing](docs/releasing.md). The release guide covers package contents and registry checks.
+- **Documentation:** Keep user guidance in [README.md](README.md) and `docs/settings.md` / `docs/edit-script.md`; keep maintenance procedures in [DEV.md](DEV.md).

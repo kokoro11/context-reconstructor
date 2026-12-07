@@ -1,6 +1,6 @@
 # context-reconstructor
 
-Keep the useful parts of a long [Pi](https://github.com/earendil-works/pi) conversation without losing the original transcript.
+An [Edit-Script](docs/edit-script.md)-based context compaction mechanism for [Pi](https://github.com/earendil-works/pi) that can [reuse prefix cache](docs/settings.md#planning-and-prompt-caching) during compaction.
 
 Context Reconstructor asks your current model what to keep, shorten, drop, or summarize, then applies those edits to future model requests. Edits stay with their conversation branch and survive session restarts.
 
