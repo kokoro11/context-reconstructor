@@ -3,8 +3,10 @@
 import { isDeepStrictEqual } from "node:util";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage, TextContent } from "@earendil-works/pi-ai";
-import { estimateTokens, type SessionProjection } from "@earendil-works/pi-coding-agent";
+import type { SessionProjection } from "@earendil-works/pi-coding-agent";
 import { historyText, toolResultHistory } from "./history-markup.ts";
+import { jsonLength, jsonPrefix } from "./json-shape.ts";
+import { messageTokens } from "./token-size.ts";
 
 export const RECORD_TYPE = "context-reconstructor";
 type AssistantBlock = AssistantMessage["content"][number];
@@ -246,7 +248,7 @@ export function rowHead(row: Row, limit: number): string {
   const { block, message } = row;
   if (block?.type === "text") return block.text.slice(0, limit);
   if (block?.type === "thinking") return thinkingText(block).slice(0, limit);
-  if (block?.type === "toolCall") return JSON.stringify(block.arguments).slice(0, limit);
+  if (block?.type === "toolCall") return jsonPrefix(block.arguments, limit);
   switch (message.role) {
     case "assistant": return "";
     case "branchSummary":
@@ -279,13 +281,13 @@ export function rowImageCount({ edit, message }: Row): number {
   return count;
 }
 
-export function rowTokens(row: Row): number {
+export function rowTokens(row: Row, size = jsonLength): number {
   if (row.edit) return Math.ceil(row.edit.text.length / 4);
   const { block } = row;
-  if (block?.type === "toolCall") return Math.ceil((block.name.length + JSON.stringify(block.arguments).length) / 4);
+  if (block?.type === "toolCall") return Math.ceil((block.name.length + size(block.arguments)) / 4);
   if (block?.type === "thinking") return row.reasoningTokens ?? Math.ceil(thinkingText(block).length / 4);
   if (block?.type === "text") return Math.ceil(block.text.length / 4);
-  return estimateTokens(row.message);
+  return messageTokens(row.message, size);
 }
 
 export interface RenderOptions {

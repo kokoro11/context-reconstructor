@@ -128,6 +128,29 @@ test("an automatic request rejects a larger edit and sends the accepted checkpoi
   }
 });
 
+test("a request after a saved reconstruction can reuse the edited history without building the branch view", async () => {
+  const { session, faux, manager, errors } = await fixture(false);
+  try {
+    faux.setResponses([fauxAssistantMessage(LONG_ANSWER), plan("#2 start\n#2 truncate :Short evidence.")]);
+    await session.prompt("Initial question.");
+    await session.prompt("/reconstruct");
+    manager.appendMessage({ role: "user", content: "Continue.", timestamp: Date.now() });
+    const incoming = manager.buildSessionProjection().messages;
+    const buildProjection = manager.buildSessionProjection;
+    manager.buildSessionProjection = () => { throw new Error("The cached request should not need a branch view"); };
+    try {
+      const outgoing = await session.extensionRunner.emitContext(incoming);
+      const answer = outgoing.find((message) => message.role === "assistant");
+      assert.deepEqual(answer?.content, [fauxText("Short evidence.")]);
+    } finally {
+      manager.buildSessionProjection = buildProjection;
+    }
+    assert.deepEqual(errors, []);
+  } finally {
+    session.dispose();
+  }
+});
+
 test("inline and tail summaries stay separate from a single THINK replacement in Pi requests", async () => {
   const { session, faux, chat, errors } = await fixture(true);
   try {

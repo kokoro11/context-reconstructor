@@ -1,12 +1,14 @@
 /** Ask the current Pi model for an Edit-Script in an isolated request. */
 
 import { contentText, normalizeContext, retryAssistantCall, type AssistantMessage, type TranscriptContext } from "@earendil-works/pi-ai";
-import { estimateTokens, type ExtensionContext, type SettingsManager } from "@earendil-works/pi-coding-agent";
+import type { ExtensionContext, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { editGuide } from "./guidance.ts";
 import { rowImageCount, rowPreviewHead, rowTokens, type Row } from "./history.ts";
+import { jsonLength, memoizeJsonLength } from "./json-shape.ts";
 import { utf8Prefix } from "./prefix.ts";
 import { planningOptions, type PlannerModel, type PlanningSource } from "./request-context.ts";
 import { extractTextScript, type PlanRejection } from "./script.ts";
+import { messageTokens } from "./token-size.ts";
 
 export const MAX_PREVIEW_BYTES = 128;
 export const MAX_PLAN_ATTEMPTS = 3;
@@ -57,14 +59,14 @@ function shortestPreview(text: string): string {
   return delimiter + body + delimiter;
 }
 
-export function compressionHint(rows: readonly Row[], characterBudget: number): string | undefined {
+export function compressionHint(rows: readonly Row[], characterBudget: number, size = jsonLength): string | undefined {
   const heads: string[] = [];
   let headerLength = 0;
   let previews = 0;
   // Keep the protected #0 row in history so displayed targets retain their indices.
   for (let i = 1; i < rows.length; i++) {
     const row = rows[i];
-    let head = `#${i} ${row.role} ` + (row.protected ? "[protected]" : `[${rowTokens(row)} tok]`);
+    let head = `#${i} ${row.role} ` + (row.protected ? "[protected]" : `[${rowTokens(row, size)} tok]`);
     const images = rowImageCount(row);
     if (images) head += ` [${images} images]`;
     heads.push(head);
@@ -96,12 +98,13 @@ export function preparePlan(
   { model, messages, prefixMode }: PlanningSource, rows: readonly Row[], instructions: string, summaryGuide?: string,
 ) {
   const conversation = prefixMode ? messages : messages.filter((message) => message.role !== "system");
+  const size = memoizeJsonLength();
   let conversationLength = 0;
   let conversationTokens = 0;
   for (let i = 0; i < conversation.length; i++) {
     const message = conversation[i];
     if (message.role !== "system") conversationLength++;
-    conversationTokens += estimateTokens(message);
+    conversationTokens += messageTokens(message, size);
   }
   const maxTokens = outputBudget(model);
 
@@ -125,7 +128,7 @@ export function preparePlan(
         suffix += `\n\nPrevious edit plan:\n${previous.draft}`;
       suffix += `\n\nPrevious attempt rejected: ${previous.reason}`;
     }
-    const hint = compressionHint(rows, hintBudget - suffix.length);
+    const hint = compressionHint(rows, hintBudget - suffix.length, size);
     if (hint === undefined)
       return;
     const input = prefix + hint + suffix;

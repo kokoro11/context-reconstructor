@@ -1,46 +1,91 @@
 /** Reuse the current branch's rendered history until the saved prefix changes. */
 
+import { isDeepStrictEqual } from "node:util";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import { sessionEntryToContextMessages, type SessionEntry } from "@earendil-works/pi-coding-agent";
 import { indexHistory, RECORD_TYPE, renderHistory, type HistoryProjection, type Row } from "./history.ts";
+import type { SessionTail } from "./session-size.ts";
 
 type Snapshot = {
   head: string | undefined;
   tip: string | undefined;
-  rawCount: number;
+  raw: AgentMessage[];
   messages: AgentMessage[];
   positions: WeakMap<AgentMessage, number>;
 };
 
-function extendsSnapshot(snapshot: Snapshot, { entries }: HistoryProjection): boolean {
+function revisesPrefix(entry: SessionEntry): boolean {
+  return entry.type === "context_edit" || entry.type === "compaction" ||
+    (entry.type === "custom" && entry.customType === RECORD_TYPE);
+}
+
+function append(snapshot: Snapshot, messages: readonly AgentMessage[], from: number, tip: string): boolean {
+  for (let i = from; i < messages.length; i++) {
+    const message = messages[i];
+    if (message.role === "bashExecution" && message.excludeFromContext) continue;
+    // A system message or tool result can move a summary deferred at an unfinished exchange.
+    if (message.role === "system" || message.role === "toolResult") return false;
+    break;
+  }
+  for (let i = from; i < messages.length; i++) {
+    const message = messages[i];
+    const position = snapshot.raw.length;
+    snapshot.raw.push(message);
+    if (message.role === "bashExecution" && message.excludeFromContext) continue;
+    snapshot.messages.push(message);
+    snapshot.positions.set(message, position);
+  }
+  snapshot.tip = tip;
+  return true;
+}
+
+function extendsSnapshot(snapshot: Snapshot, { entries, messages }: HistoryProjection): boolean {
   if (entries[0]?.sourceEntry.id !== snapshot.head) return false;
   let split = entries.length - 1;
   for (; split >= 0; split--) {
     const { sourceEntry } = entries[split];
     if (sourceEntry.id === snapshot.tip) break;
-    if (sourceEntry.type === "context_edit" || sourceEntry.type === "compaction" ||
-        (sourceEntry.type === "custom" && sourceEntry.customType === RECORD_TYPE)) return false;
+    if (revisesPrefix(sourceEntry)) return false;
   }
   if (split < 0) return false;
+  return append(snapshot, messages, snapshot.raw.length, entries[entries.length - 1].sourceEntry.id);
+}
 
-  let position = snapshot.rawCount;
-  let first = true;
-  for (let i = split + 1; i < entries.length; i++) {
-    const { messages } = entries[i];
-    for (let j = 0; j < messages.length; j++, position++) {
-      const message = messages[j];
-      if (message.role === "bashExecution" && message.excludeFromContext) continue;
-      if (first) {
-        // A system message or tool result can move a summary deferred at an unfinished exchange.
-        if (message.role === "system" || message.role === "toolResult") return false;
-        first = false;
+function matchRequest(snapshot: Snapshot, manager: SessionTail, request: readonly AgentMessage[]): "matched" | "changed" | "miss" {
+  const leaf = manager.getLeafEntry();
+  if (!leaf) return "miss";
+  let entry: SessionEntry | undefined = leaf;
+  let tail: SessionEntry[] | undefined;
+  while (entry && entry.id !== snapshot.tip) {
+    if (revisesPrefix(entry)) return "miss";
+    if (entry.type === "message" || entry.type === "custom_message" || entry.type === "branch_summary") {
+      (tail ??= []).push(entry);
+    }
+    entry = entry.parentId ? manager.getEntry(entry.parentId) : undefined;
+  }
+  if (!entry) return "miss";
+
+  const { raw } = snapshot;
+  if (request.length < raw.length) return "changed";
+  for (let i = 0; i < raw.length; i++) {
+    if (!isDeepStrictEqual(raw[i], request[i])) return "changed";
+  }
+  let cursor = raw.length;
+  let additions: AgentMessage[] | undefined;
+  if (tail) {
+    for (let i = tail.length - 1; i >= 0; i--) {
+      const messages = sessionEntryToContextMessages(tail[i]);
+      for (let j = 0; j < messages.length; j++) {
+        const message = messages[j];
+        if (!isDeepStrictEqual(message, request[cursor++])) return "changed";
+        (additions ??= []).push(message);
       }
-      snapshot.messages.push(message);
-      snapshot.positions.set(message, position);
     }
   }
-  snapshot.tip = entries[entries.length - 1].sourceEntry.id;
-  snapshot.rawCount = position;
-  return true;
+  if (cursor !== request.length) return "changed";
+  if (additions && !append(snapshot, additions, 0, leaf.id)) return "miss";
+  snapshot.tip = leaf.id;
+  return "matched";
 }
 
 export function createEditedHistory() {
@@ -52,7 +97,7 @@ export function createEditedHistory() {
       positions.set(projection.messages[i], i);
     }
     snapshot = {
-      head: projection.entries[0]?.sourceEntry.id, tip, rawCount: projection.messages.length, messages, positions,
+      head: projection.entries[0]?.sourceEntry.id, tip, raw: projection.messages.slice(), messages, positions,
     };
     return messages;
   }
@@ -65,6 +110,9 @@ export function createEditedHistory() {
     read(projection: HistoryProjection, rows?: readonly Row[]) {
       if (snapshot && extendsSnapshot(snapshot, projection)) return snapshot.messages;
       return remember(projection, renderHistory(rows ?? indexHistory(projection)));
+    },
+    matchRequest(manager: SessionTail, messages: readonly AgentMessage[]) {
+      return snapshot ? matchRequest(snapshot, manager, messages) : "miss";
     },
     request(from: AgentMessage[]) {
       const { messages, positions } = snapshot!;

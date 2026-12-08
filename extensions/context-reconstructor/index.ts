@@ -2,13 +2,10 @@
 
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import {
-  calculateContextTokens,
-  estimateTokens,
   SettingsManager,
   type AgentBeforeSettleEvent,
   type ExtensionAPI,
   type ExtensionContext,
-  type SessionProjection,
 } from "@earendil-works/pi-coding-agent";
 import { createEditedHistory } from "./edited-history.ts";
 import { registerEditorProgress } from "./editor-progress.ts";
@@ -23,12 +20,13 @@ import { registerHintPreview } from "./preview.ts";
 import { startReconstruction } from "./progress.ts";
 import { providerMessages, type PlannerModel } from "./request-context.ts";
 import type { PlanRejection } from "./script.ts";
+import { sessionTokens } from "./session-size.ts";
 import { DEFAULT_SETTINGS, readSettings, threshold } from "./settings.ts";
+import { messageTokens } from "./token-size.ts";
 import { NOTICE_TYPE, registerTranscript, replyDetail, requestDetail, type CardDetail, type ReconstructionOutcome } from "./transcript.ts";
 import { registerTreeCheckpoints } from "./tree.ts";
 
 type Reconstruction = { status: "applied" } | ReconstructionOutcome;
-type ProjectedEntries = SessionProjection["entries"];
 
 function historyTip(manager: ExtensionContext["sessionManager"]): string | undefined {
   // Our notices and planner usage advance the leaf without changing the indexed history.
@@ -40,33 +38,10 @@ function historyTip(manager: ExtensionContext["sessionManager"]): string | undef
   return entry?.id;
 }
 
-function sessionTokens(ctx: ExtensionContext, editedEntries?: ProjectedEntries): number | null {
-  // Pi's session count doesn't include our edits until a later reply reports usage.
-  if (editedEntries) {
-    let trailing = 0;
-    for (let i = editedEntries.length - 1; i >= 0; i--) {
-      const { sourceEntry, messages } = editedEntries[i];
-      if (sourceEntry.type === "custom" && sourceEntry.customType === RECORD_TYPE) {
-        const record = readRecord(sourceEntry.data);
-        if (record) return record.stats ? record.stats.tokensAfter + trailing : null;
-      }
-      for (let j = messages.length - 1; j >= 0; j--) {
-        const message = messages[j];
-        if (message.role === "assistant" && message.stopReason !== "error" && message.stopReason !== "aborted") {
-          const tokens = calculateContextTokens(message.usage);
-          if (tokens > 0) return tokens + trailing;
-        }
-        trailing += estimateTokens(message);
-      }
-    }
-  }
-  return ctx.getContextUsage()?.tokens ?? null;
-}
-
 function estimateEditedTokens(messages: readonly AgentMessage[], rows: readonly Row[], changes: ReadonlyMap<string, Edit>): number {
   let tokens = 0;
   for (let i = 0; i < messages.length; i++) {
-    tokens += estimateTokens(messages[i]);
+    tokens += messageTokens(messages[i]);
   }
   for (let i = 0; i < rows.length; i++) {
     const { key, block, reasoningTokens, edit } = rows[i];
@@ -126,9 +101,9 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     const trigger = threshold(settings.trigger, pi, ctx.model);
     if (trigger === Infinity) return;
     const { contextMessages: messages, contextEntries: entries } = context;
-    const projection = event.entries.length ? ctx.sessionManager.buildSessionProjection() : { messages, entries };
-    const tokensBefore = sessionTokens(ctx, hasEdits ? projection.entries : undefined);
+    const tokensBefore = sessionTokens(ctx.sessionManager, messages, hasEdits);
     if (tokensBefore === null || tokensBefore <= trigger) return;
+    const projection = event.entries.length ? ctx.sessionManager.buildSessionProjection() : { messages, entries };
     if (!matchesHistory(projection, messages)) return;
     await tryAutomatic(indexHistory(projection), projection, ctx, tokensBefore);
   }
@@ -298,7 +273,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
       }
       const projection = ctx.sessionManager.buildSessionProjection();
       const rows = indexHistory(projection);
-      const tokensBefore = sessionTokens(ctx, hasEdits ? projection.entries : undefined);
+      const tokensBefore = sessionTokens(ctx.sessionManager, projection.messages, hasEdits);
       const result = await reconstruct(projection, rows, ctx, args.trim(), tokensBefore, true);
       if (shuttingDown || result.status === "applied") return;
       transcript.finish(result);
@@ -316,13 +291,18 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     const check = !active && trigger !== Infinity;
     const replay = hasEdits;
     if (!replay && !check) return;
-    const original = replay ? null : sessionTokens(ctx);
-    if (!replay && (original === null || original <= trigger)) return;
+    const tokensBefore = check ? sessionTokens(ctx.sessionManager, from, replay) : null;
+    const needsPlan = tokensBefore !== null && tokensBefore > trigger;
+    if (!replay && !needsPlan) return;
+    if (replay && !needsPlan) {
+      const status = editedHistory.matchRequest(ctx.sessionManager, from);
+      if (status === "matched") return editedHistory.request(from);
+      if (status === "changed") return;
+    }
     const projection = ctx.sessionManager.buildSessionProjection();
     if (!matchesHistory(projection, from)) return;
-    const tokensBefore = check && replay ? sessionTokens(ctx, projection.entries) : original;
     let rows: Row[] | undefined;
-    if (tokensBefore !== null && tokensBefore > trigger) {
+    if (needsPlan) {
       rows = indexHistory(projection);
       if (await tryAutomatic(rows, projection, ctx, tokensBefore)) return editedHistory.request(from);
     }

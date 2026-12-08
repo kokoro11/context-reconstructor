@@ -22,10 +22,24 @@ test("a saved reconstruction is reused for previews and extended with new messag
 
   const followUp = { role: "user", content: "Continue", timestamp: 2 } as const;
   session.appendMessage(followUp);
-  const projection = session.buildSessionProjection();
-  assert.equal(cache.read(projection), rendered);
+  const incoming = structuredClone([...original.messages, followUp]);
+  assert.equal(cache.matchRequest(session, incoming), "matched");
   assert.equal(rendered.length, 3);
   assert.equal(rendered[2], followUp);
+  assert.equal(cache.request(incoming)[2], incoming[2]);
+});
+
+test("a changed request cannot advance the cached history even with the same saved position", () => {
+  const session = SessionManager.inMemory(process.cwd());
+  session.appendMessage({ role: "user", content: "Question", timestamp: 1 });
+  session.appendCustomEntry(RECORD_TYPE, { version: 1, edits: [], summary: "Carry this fact." } satisfies RecordData);
+  const projection = session.buildSessionProjection();
+  const cache = createEditedHistory();
+  cache.read(projection);
+
+  const changed = [{ role: "user", content: "Different question", timestamp: 1 }] as const;
+  assert.equal(cache.matchRequest(session, changed), "changed");
+  assert.equal(cache.matchRequest(session, projection.messages), "matched");
 });
 
 test("changes to outgoing messages leave the cached and saved history intact", () => {
@@ -60,7 +74,9 @@ test("an edit to older session content replaces the cached prefix", () => {
   const cache = createEditedHistory();
   const before = cache.read(session.buildSessionProjection());
   session.appendContextEdit(question, { content: "Native edit" });
-  const after = cache.read(session.buildSessionProjection());
+  const projection = session.buildSessionProjection();
+  assert.equal(cache.matchRequest(session, projection.messages), "miss");
+  const after = cache.read(projection);
   assert.notEqual(after, before);
   const amended = after[0];
   assert.ok(amended.role === "user");

@@ -18,7 +18,8 @@ The integration tests run Pi's SDK with a scripted local provider; they need no 
 | Change | Relevant tests |
 | --- | --- |
 | Parsing, protection, images, summaries, and tool history | `tests/protocol.test.ts` |
-| Requests, retries, persistence, branch replay, cards, and preview | `tests/pi.test.ts` |
+| Requests, retries, persistence, branch replay, cards, and preview | `tests/pi.test.ts`, `tests/edited-history.test.ts` |
+| Context sizing and bounded tool previews | `tests/token-size.test.ts` |
 | Trigger timing and settings | `tests/settings.test.ts` |
 | Shared planning history and cache reuse | `tests/prefix-mode.test.ts` |
 | Serialized Anthropic and OpenAI Responses requests | `tests/prefix-wire.test.ts` |
@@ -60,13 +61,15 @@ Pi represents several indexed rows in one assistant message. `renderHistory` reu
 
 For `THINK` token limits, `history.ts` uses reported reasoning usage when a response has exactly one thinking block. Otherwise it estimates from readable text; opaque payload bytes are provider metadata.
 
-`index.ts` reads Pi's context count before planning. After an extension edit, it uses later assistant usage or starts from the saved checkpoint's estimate and adds messages appended since then. It renders each valid draft once and estimates that result directly, including summary markup and reported hidden reasoning tokens. It saves the counts for the card and tree.
+`session-size.ts` reads recent session entries for the starting count. It uses the newest valid assistant usage or reconstruction checkpoint and adds messages since then. Before any usage exists, it estimates the messages without asking Pi to build a session view. An intervening native edit or compaction invalidates an older count. `index.ts` renders each valid draft once, estimates the result including summary markup and reported hidden reasoning tokens, and saves the counts for the card and tree.
 
-`edited-history.ts` keeps one rendered snapshot of the active branch. An accepted draft replaces it; planning, previews, and outgoing requests reuse it. Ordinary additions extend the snapshot. Older context edits, native compaction, and additions that could move a deferred summary rebuild it. Branch changes and shutdown clear it. Normal requests take unchanged messages from Pi's request copy and copy the edited messages separately so later handlers cannot change the retained snapshot.
+`edited-history.ts` keeps one rendered snapshot of the active branch. An accepted draft replaces it; planning, previews, and outgoing requests reuse it. On a request hit, it validates Pi's messages against the saved original prefix and reads only newer entries from the session. It builds the full branch view on a miss or when preparing a new plan. Older context edits, native compaction, and additions that could move a deferred summary invalidate the fast path. Branch changes and shutdown clear the snapshot. Requests take unchanged messages from Pi's request copy and copy the edited messages separately so later handlers cannot change the retained snapshot.
 
 ## Planning requests
 
 `settings.ts` reads Pi's merged settings after binding the session. Manual, automatic, and preview commands share the planning input builder. `planner.ts` budgets the complete conversation and formats the final user message. Retries use the same conversation and carry forward only the preceding draft and error. Planning usage is recorded separately; Pi's provider retry policy is independent of draft validation.
+
+`json-shape.ts` measures tool JSON without generating the serialized body and stops previews at their requested length. The planning budget and hint rows share measured lengths across retries.
 
 With `prefixMode` enabled, `native-request.ts` observes the Pi SDK's final transcript, routed model, and options at `ModelRuntime.streamSimple`, after context handlers and image filtering. The observer is scoped to the session ID and cleared on branch changes and shutdown. If the last prompt still matches the branch projection, planning reuses its native messages and appends newer conversation messages. When there is no matching prompt, it uses the branch's rendered messages. Re-test the private `ModelRegistry.runtime` access when updating Pi.
 
