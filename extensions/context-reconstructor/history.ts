@@ -50,6 +50,7 @@ export interface Row {
 }
 
 const REDACTED_PLACEHOLDER = "[Reasoning redacted]";
+const checkedRecords = new WeakMap<object, RecordData | null>();
 
 const ROLES = {
   system: "SYSTEM",
@@ -69,8 +70,18 @@ function isEdit(value: unknown): value is Edit {
 }
 
 export function readRecord(value: unknown): RecordData | undefined {
-  const record = value as Partial<RecordData> | null;
-  if (record?.version !== 1 || !Array.isArray(record.edits) ||
+  if (value === null || typeof value !== "object") return undefined;
+  const checked = checkedRecords.get(value);
+  if (checked !== undefined) return checked ?? undefined;
+  // Saved entry data is append-only. Let the check expire with the entry object.
+  const record = validateRecord(value);
+  checkedRecords.set(value, record ?? null);
+  return record;
+}
+
+function validateRecord(value: object): RecordData | undefined {
+  const record = value as Partial<RecordData>;
+  if (record.version !== 1 || !Array.isArray(record.edits) ||
       (record.summary !== undefined && typeof record.summary !== "string") ||
       (record.rangeSummaries !== undefined && (!Array.isArray(record.rangeSummaries) ||
         !record.rangeSummaries.every((entry) => Array.isArray(entry) &&

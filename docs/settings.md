@@ -28,7 +28,7 @@ Reconstruction is requested when context size exceeds the selected threshold.
 | `reserve-tokens` | A nonnegative integer, such as `16000` tokens to leave free. |
 | `never` | Omit. Disable automatic reconstruction; `/reconstruct` remains available. |
 
-Omitting `trigger` selects `default`. Explicit thresholds work independently of Pi's `compaction.enabled` setting.
+Omitting `trigger` selects `default`. Pi still checks whether to compact before the extension can cancel it. To skip those native checks and keep automatic reconstruction, set `compaction.enabled` to `false` and choose an explicit threshold such as `context-threshold`.
 
 The CLI flag overrides the threshold unless the trigger is `never`:
 

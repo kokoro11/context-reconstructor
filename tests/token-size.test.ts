@@ -55,3 +55,22 @@ test("session size uses a newer reply or checkpoint plus only the messages after
   session.appendMessage(followUp);
   assert.equal(sessionTokens(session, [], true), 802);
 });
+
+test("repeated token checks reuse the validation of a saved checkpoint", () => {
+  const session = SessionManager.inMemory(process.cwd());
+  let editReads = 0;
+  session.appendCustomEntry(RECORD_TYPE, {
+    version: 1,
+    get edits(): RecordData["edits"] {
+      editReads++;
+      return [["reply:0:0", { text: "Evidence." }]];
+    },
+    stats: { kept: 2, tokensBefore: 10_000, tokensAfter: 800 },
+  } satisfies RecordData);
+  assert.equal(sessionTokens(session, [], true), 800);
+  const firstReads = editReads;
+  assert.ok(firstReads > 0);
+
+  assert.equal(sessionTokens(session, [], true), 800);
+  assert.equal(editReads, firstReads);
+});

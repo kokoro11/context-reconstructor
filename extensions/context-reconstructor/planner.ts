@@ -59,7 +59,7 @@ function shortestPreview(text: string): string {
   return delimiter + body + delimiter;
 }
 
-export function compressionHint(rows: readonly Row[], characterBudget: number, size = jsonLength): string | undefined {
+function prepareCompressionHint(rows: readonly Row[], size: typeof jsonLength) {
   const heads: string[] = [];
   let headerLength = 0;
   let previews = 0;
@@ -73,25 +73,39 @@ export function compressionHint(rows: readonly Row[], characterBudget: number, s
     headerLength += head.length + (i === 1 ? 0 : 1);
     if (row.role !== "SYSTEM") previews++;
   }
-  if (headerLength > characterBudget) return undefined;
-  const room = Math.floor((characterBudget - headerLength) / Math.max(1, previews)) - 1; // Space before the literal.
-  if (room < 1) return heads.join("\n");
-  const limit = Math.min(MAX_PREVIEW_BYTES, Math.max(0, room - 4)); // Colon and ellipsis.
-  for (let i = 1; i < rows.length; i++) {
-    const row = rows[i];
-    if (row.role === "SYSTEM") continue;
-    const source = rowPreviewHead(row, limit + 1);
-    if (row.role === "THINK" && !source) continue;
-    const head = utf8Prefix(source, limit);
-    const ellipsis = room >= 4 && head.length < source.length ? "..." : "";
-    let preview = shortestPreview(head + ellipsis);
-    if (preview.length > room) {
-      // A JSON escape can take up to six characters per source byte.
-      preview = shortestPreview(utf8Prefix(head, Math.floor((room - 5) / 6)) + "...");
+  let hint: string | undefined;
+  return function renderHint(characterBudget: number): string | undefined {
+    // The preceding draft changes the budget, not the indexed conversation.
+    if (hint !== undefined && hint.length <= characterBudget) return hint;
+    if (headerLength > characterBudget) return undefined;
+    const room = Math.floor((characterBudget - headerLength) / Math.max(1, previews)) - 1; // Space before the literal.
+    if (room < 1) {
+      hint = heads.join("\n");
+      return hint;
     }
-    heads[i - 1] += ` ${preview}`;
-  }
-  return heads.join("\n");
+    const lines = heads.slice();
+    const limit = Math.min(MAX_PREVIEW_BYTES, Math.max(0, room - 4)); // Colon and ellipsis.
+    for (let i = 1; i < rows.length; i++) {
+      const row = rows[i];
+      if (row.role === "SYSTEM") continue;
+      const source = rowPreviewHead(row, limit + 1);
+      if (row.role === "THINK" && !source) continue;
+      const head = utf8Prefix(source, limit);
+      const ellipsis = room >= 4 && head.length < source.length ? "..." : "";
+      let preview = shortestPreview(head + ellipsis);
+      if (preview.length > room) {
+        // A JSON escape can take up to six characters per source byte.
+        preview = shortestPreview(utf8Prefix(head, Math.floor((room - 5) / 6)) + "...");
+      }
+      lines[i - 1] += ` ${preview}`;
+    }
+    hint = lines.join("\n");
+    return hint;
+  };
+}
+
+export function compressionHint(rows: readonly Row[], characterBudget: number, size = jsonLength): string | undefined {
+  return prepareCompressionHint(rows, size)(characterBudget);
 }
 
 export function preparePlan(
@@ -119,6 +133,7 @@ export function preparePlan(
   prefix += "Now write the Edit-Script based on the Compaction Hint provided below.\nCompaction Hint:\n";
 
   const hintBudget = (model.contextWindow - maxTokens - conversationTokens) * 2 - (systemPrompt?.length ?? 0) - prefix.length - 512;
+  const renderHint = prepareCompressionHint(rows, size);
   return function buildPrompt(previous?: PreviousAttempt): PlanPrompt | undefined {
     if (maxTokens < 1)
       return;
@@ -128,7 +143,7 @@ export function preparePlan(
         suffix += `\n\nPrevious edit plan:\n${previous.draft}`;
       suffix += `\n\nPrevious attempt rejected: ${previous.reason}`;
     }
-    const hint = compressionHint(rows, hintBudget - suffix.length, size);
+    const hint = renderHint(hintBudget - suffix.length);
     if (hint === undefined)
       return;
     const input = prefix + hint + suffix;

@@ -2,11 +2,11 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { fauxAssistantMessage, fauxProvider, fauxText, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { convertToLlm, SessionManager } from "@earendil-works/pi-coding-agent";
 import { indexHistory, RECORD_TYPE, renderHistory, type Row } from "../extensions/context-reconstructor/history.ts";
 import { resolvePlan } from "../extensions/context-reconstructor/plan.ts";
-import { compressionHint } from "../extensions/context-reconstructor/planner.ts";
+import { compressionHint, preparePlan } from "../extensions/context-reconstructor/planner.ts";
 
 function history() {
   const session = SessionManager.inMemory(process.cwd());
@@ -87,6 +87,46 @@ test("the hint counts current images separately from text previews", () => {
   assert.equal(user.content, "Caption....[TRUNCATED]");
   assert.equal(result.role, "toolResult");
   assert.deepEqual(result.content, [fauxText("The result was reviewed.")]);
+});
+
+test("a rejected draft that still fits reuses the hint without reading the indexed text again", () => {
+  const session = SessionManager.inMemory(process.cwd());
+  let reads = 0;
+  session.appendMessage({
+    role: "user", timestamp: 1,
+    get content() {
+      reads++;
+      return "Evidence for the plan. ".repeat(20);
+    },
+  });
+  const projection = session.buildSessionProjection();
+  const model = fauxProvider({ models: [{ id: "editor", contextWindow: 8192, maxTokens: 2048 }] }).getModel();
+  const build = preparePlan({ model, messages: convertToLlm(projection.messages), prefixMode: false }, indexHistory(projection), "");
+  const first = build();
+  assert.ok(first);
+  const firstReads = reads;
+
+  const retry = build({ reason: "Keep the explanation.", draft: "#1 start\n#1 drop" });
+  assert.ok(retry);
+  assert.equal(retry.hint, first.hint);
+  assert.match(retry.input, /Previous attempt rejected: Keep the explanation\.$/);
+  assert.equal(reads, firstReads);
+});
+
+test("a long rejected draft shortens the hint previews without renumbering the rows", () => {
+  const session = SessionManager.inMemory(process.cwd());
+  for (let i = 0; i < 36; i++) {
+    session.appendMessage({ role: "user", timestamp: i, content: "Evidence for the plan. ".repeat(10) });
+  }
+  const projection = session.buildSessionProjection();
+  const model = fauxProvider({ models: [{ id: "editor", contextWindow: 8192, maxTokens: 2048 }] }).getModel();
+  const build = preparePlan({ model, messages: convertToLlm(projection.messages), prefixMode: false }, indexHistory(projection), "");
+  const first = build();
+  const retry = build({ reason: "Each row may be targeted only once.", draft: "#1 start\n" + "#1 keep\n".repeat(220) });
+  assert.ok(first && retry);
+  assert.ok(retry.hint.length < first.hint.length);
+  const headings = /^#\d+ USER \[\d+ tok\]/gm;
+  assert.deepEqual(retry.hint.match(headings), first.hint.match(headings));
 });
 
 test("replays prefix, paired stubs, literal replacements, and a multiline tail summary", () => {
