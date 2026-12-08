@@ -54,6 +54,8 @@ While Pi shows **Reconstructing context…**, you can keep typing and submit mes
 
 Result cards show edit and summary counts, estimated token savings, and the compression percentage. Expand a card with `Ctrl+O` (Pi's default) to inspect the planning instructions, edit plan, or rejected reply. The [Edit-Script reference](docs/edit-script.md) explains the edits, validation rules, and `CH` cache measurement.
 
+In Pi 1.8.0, the built-in footer shows the estimated context percentage right after reconstruction. The next model reply with usage updates it.
+
 In Pi 1.8.0, `/tree` shows a `[reconstruct]` checkpoint with estimated token counts before and after each successful reconstruction. Select it to continue with those edits, or select an earlier point to resume from that history. On other Pi versions, look for `[custom: context-reconstructor]` in the tree's **All** filter.
 
 ## Configuration
@@ -78,7 +80,7 @@ See [Settings](docs/settings.md) for all triggers, protected messages, summary i
 - Leave room for the planning guide, edit index, and reply. If they do not fit alongside the conversation, reconstruction stops without applying edits.
 - Planning makes additional requests to the selected model and uses its tokens. It never executes tools.
 - The model chooses what information to retain. Use a focus and protected messages for information you need preserved.
-- Token savings are estimates. Pi's status count can differ from the edited request's size.
+- Estimated token counts can differ from the model's reported usage.
 - Dropped content remains in the saved transcript. Reconstruction does not erase sensitive information from session files.
 
 ## Contributing

@@ -24,6 +24,7 @@ The integration tests run Pi's SDK with a scripted local provider; they need no 
 | Shared planning history and cache reuse | `tests/prefix-mode.test.ts` |
 | Serialized Anthropic and OpenAI Responses requests | `tests/prefix-wire.test.ts` |
 | Queued input, Escape, and status restoration | `tests/progress.test.ts` |
+| Native context percentage after reconstruction | `tests/footer.test.ts` |
 | Checkpoints and native tree navigation | `tests/tree.test.ts` |
 
 Use these cases as behavior specifications. When adding behavior, exercise it through the parser, rendered history, or Pi session rather than asserting source text or documentation headings.
@@ -63,6 +64,8 @@ For `THINK` token limits, `history.ts` uses reported reasoning usage when a resp
 
 `session-size.ts` reads recent session entries for the starting count. It uses the newest valid assistant usage or reconstruction checkpoint and adds messages since then. Before any usage exists, it estimates the messages without asking Pi to build a session view. An intervening native edit or compaction invalidates an older count. `index.ts` renders each valid draft once, estimates the result including summary markup and reported hidden reasoning tokens, and saves the counts for the card and tree. `history.ts` validates each in-memory record once and shares the result across replay, token sizing, and display.
 
+`footer-context.ts` supplies Pi 1.8.0's built-in footer with the latest checkpoint's saved estimate while waiting for newer assistant usage. It wraps `AgentSession.getContextUsage()` only for bound terminal sessions and leaves the native footer's render and redraw logic in place. For display, it reads the saved number as-is without estimating new messages. Native edits or compaction return control to Pi.
+
 `edited-history.ts` keeps one rendered snapshot of the active branch. An accepted draft replaces it; planning, previews, and outgoing requests reuse it. On a request hit, it validates Pi's messages against the saved original prefix and reads only newer entries from the session. It builds the full branch view on a miss or when preparing a new plan. Ordinary tool results append directly; a result or system update that belongs before a deferred summary falls back to replay. Older context edits and native compaction also invalidate the fast path. Branch changes and shutdown clear the snapshot. Requests take unchanged messages from Pi's request copy and copy the edited messages separately so later handlers cannot change the retained snapshot.
 
 ## Planning requests
@@ -93,6 +96,7 @@ Before changing the tested version, run the full suite and inspect these integra
 | `agent_end` / `agent_before_settle` | Below-threshold replies skip branch previews; automatic planning waits for the full assistant run and pending input. |
 | `ModelRegistry.runtime` / `ModelRuntime.streamSimple` | Native request capture retains the routed model, options, and provider payload. |
 | Editor compaction status slot | Progress appears for manual and automatic planning, and clears on completion or cancellation. |
+| `AgentSession.getContextUsage()` | The built-in footer uses the saved estimate immediately, then resumes native usage after the next valid reply. |
 | `InteractiveMode.showTreeSelector` | Checkpoints select the original records without changing native branch summaries. |
 
 The tree display adapter is enabled only for Pi 1.8.0. Update its version check only after verifying the selector's behavior on the new version.

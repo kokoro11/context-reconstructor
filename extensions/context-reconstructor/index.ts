@@ -10,6 +10,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { createEditedHistory } from "./edited-history.ts";
 import { registerEditorProgress } from "./editor-progress.ts";
+import { registerFooterContext } from "./footer-context.ts";
 import {
   indexHistory, matchesHistory, protectHistory, readRecord, RECORD_TYPE, renderHistory,
   type Edit, type HistoryProjection, type Row,
@@ -61,6 +62,7 @@ function estimateEditedTokens(messages: readonly AgentMessage[], rows: readonly 
 export default function contextReconstructor(pi: ExtensionAPI): void {
   const transcript = registerTranscript(pi);
   registerEditorProgress(pi);
+  registerFooterContext(pi);
   registerTreeCheckpoints(pi);
   const editedHistory = createEditedHistory();
   const nativeRequest = createNativeRequest(pi);
