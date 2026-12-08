@@ -35,7 +35,7 @@ Available operations:
 - \`drop_all_think n\`: Optional, at most once, on the line immediately after \`#N start\`. This removes unprotected THINK blocks above n tokens from start onward. Use a nonnegative integer. Explicit \`keep\` and text replacements take precedence.
 - \`#N keep\`: Retain the selected entries in full.
 - \`#N drop\`: Remove the selected entries.
-- \`#N truncate n\`: Keep up to n UTF-8 bytes from the start of each selected entry. Use a nonnegative integer. For THINK, this drops blocks above n tokens and keep the rest intact.
+- \`#N truncate n\`: Use a nonnegative integer. Keep up to n UTF-8 bytes from the start of each selected entry. For tool arguments, shorten long string values to fit while keeping valid JSON when possible. For THINK, drop blocks above n tokens and keep the rest intact.
 - \`#N truncate :text\`: Replace the entry's content with the text after the colon through the end of the line, without escapes. \`#N~M truncate :text\` drops the editable entries in the range and inserts one SUMMARY after #M, even if #M is protected or dropped.
   - \`#N truncate "text"\`: You can also wrap replacement text in matching single quotes, double quotes, or backticks. In quoted text, use JSON escapes such as \`\\n\` for a newline, and a backslash to escape the matching delimiter.
   - Both numeric and text \`truncate\` remove all images from entries they edit.

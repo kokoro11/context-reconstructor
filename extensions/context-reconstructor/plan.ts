@@ -1,6 +1,7 @@
 /** Resolve script instructions into sparse edits, keeping tool exchanges replayable. */
 
 import { rowHead, rowTokens, type Edit, type RecordData, type RenderOptions, type Row } from "./history.ts";
+import { truncateJson } from "./json-truncate.ts";
 import { utf8Prefix } from "./prefix.ts";
 import { parseScript, type PlanRejection } from "./script.ts";
 import { planToolHistory } from "./tool-history.ts";
@@ -11,7 +12,26 @@ function exceedsThinkLimit(row: Row, limit: number): boolean {
   return row.role === "THINK" && !row.protected && rowTokens(row) > limit;
 }
 
+function toolStub(row: Row, bytes: number): string | undefined {
+  if (row.block?.type !== "toolCall") return undefined;
+  if (!row.edit) return truncateJson(row.block.arguments, bytes);
+
+  // Use the last saved edit rather than bringing discarded argument text back.
+  const previous = row.edit.text;
+  const start = previous.trimStart()[0];
+  if (start !== "{" && start !== "[") return undefined;
+  let args: unknown;
+  try {
+    args = JSON.parse(previous);
+  } catch {
+    return undefined;
+  }
+  return truncateJson(args, bytes);
+}
+
 function stub(row: Row, bytes: number): string {
+  const json = toolStub(row, bytes);
+  if (json !== undefined) return json;
   const previous = row.edit?.text;
   // Exclude the old marker before clipping so a second truncation cannot retain half of it.
   const source = previous?.endsWith(MARKER)

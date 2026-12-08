@@ -148,7 +148,7 @@ test("replays prefix, paired stubs, literal replacements, and a multiline tail s
   assert.equal(rendered[2].role, "assistant");
   assert.equal(rendered[2].content[0], rows[2].block);
   assert.deepEqual(rendered[2].content[1], fauxText(
-    `<context_message role="toolcall" tool="example">\n{"input":"${"value".repeat(23)}val...[TRUNCATED]\n</context_message>`,
+    `<context_message role="toolcall" tool="example">\n{"input":"${"value".repeat(22)}val…"}\n</context_message>`,
   ));
   assert.equal(rendered[3].role, "custom");
   assert.deepEqual(rendered[3].content, [
@@ -196,6 +196,52 @@ test("a numeric truncation keeps that many UTF-8 bytes from each indexed entry",
   assert.equal(rerendered[1].role, "assistant");
   assert.equal(rerendered[0].content, rendered[0].content);
   assert.deepEqual(rerendered[1].content, [{ type: "text", text: "...[TRUNCATED]" }]);
+});
+
+test("numeric tool truncation shortens string values while keeping nested JSON within the byte limit", () => {
+  const session = SessionManager.inMemory(process.cwd());
+  const content = '🦉"\\\n'.repeat(100);
+  session.appendMessage(fauxAssistantMessage(fauxToolCall("example", {
+    first: content, files: [{ text: content, path: "src/main.ts" }], retries: 3, enabled: true,
+  })));
+  const rows = indexHistory(session.buildSessionProjection());
+  const record = resolveEdits("#1 start\n#1 truncate 145", rows);
+  const text = record.edits[0][1]!.text;
+  const body = JSON.parse(text);
+  assert.ok(Buffer.byteLength(text, "utf8") <= 145);
+  const nested = body.files[0].text;
+  assert.deepEqual(body, {
+    first: body.first,
+    files: [{ text: nested, path: "src/main.ts" }],
+    retries: 3,
+    enabled: true,
+  });
+  for (const shortened of [body.first, nested]) {
+    assert.ok(shortened.startsWith('🦉"\\\n') && shortened.endsWith("…"));
+    assert.ok(content.startsWith(shortened.slice(0, -1)));
+  }
+});
+
+test("numeric tool truncation falls back to a byte prefix only if the JSON structure does not fit", () => {
+  const session = SessionManager.inMemory(process.cwd());
+  session.appendMessage(fauxAssistantMessage(fauxToolCall("example", { "🦉": "a long value" })));
+  const rows = indexHistory(session.buildSessionProjection());
+  assert.equal(resolveEdits("#1 start\n#1 truncate 11", rows).edits[0][1]?.text, '{"🦉":""}');
+  assert.equal(resolveEdits("#1 start\n#1 truncate 6", rows).edits[0][1]?.text, '{"🦉...[TRUNCATED]');
+});
+
+test("truncating saved JSON again uses the saved values instead of restoring the original arguments", () => {
+  const session = SessionManager.inMemory(process.cwd());
+  session.appendMessage(fauxAssistantMessage(fauxToolCall("example", { text: "evidence".repeat(100), path: "file.txt" })));
+  const rows = indexHistory(session.buildSessionProjection());
+  const record = resolveEdits("#1 start\n#1 truncate 48", rows);
+  const original = record.edits[0][1]!.text;
+  session.appendCustomEntry(RECORD_TYPE, record);
+
+  const saved = indexHistory(session.buildSessionProjection());
+  const again = resolveEdits("#1 start\n#1 truncate 100", saved);
+  assert.equal(again.edits[0][1]?.text, original);
+  assert.equal(JSON.parse(original).path, "file.txt");
 });
 
 test("numeric truncation keeps whole THINK blocks up to the specified token limit", () => {

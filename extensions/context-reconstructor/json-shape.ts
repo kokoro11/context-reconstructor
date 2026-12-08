@@ -6,22 +6,31 @@ function isLowSurrogate(code: number): boolean {
   return code >= 0xdc00 && code <= 0xdfff;
 }
 
+export function jsonEscapeWidth(code: number): number {
+  if (code === 34 || code === 92 || code === 8 || code === 9 || code === 10 || code === 12 || code === 13) return 2;
+  return code < 32 || (code >= 0xd800 && code <= 0xdfff) ? 6 : 0;
+}
+
 function quotedLength(value: string): number {
   let length = value.length + 2;
   if (!special.test(value)) return length;
   for (let i = 0; i < value.length; i++) {
     const code = value.charCodeAt(i);
-    if (code === 34 || code === 92 || code === 8 || code === 9 || code === 10 || code === 12 || code === 13) {
-      length++;
-    } else if (code < 32 || (code >= 0xd800 && code <= 0xdfff)) {
-      if (code <= 0xdbff && code >= 0xd800 && isLowSurrogate(value.charCodeAt(i + 1))) {
-        i++;
-      } else {
-        length += 5;
-      }
+    if (code >= 0xd800 && code <= 0xdbff && isLowSurrogate(value.charCodeAt(i + 1))) {
+      i++;
+    } else {
+      const width = jsonEscapeWidth(code);
+      if (width) length += width - 1;
     }
   }
   return length;
+}
+
+export interface JsonWriter {
+  readonly done: boolean;
+  text(value: string): void;
+  string(value: string): void;
+  key(value: string): void;
 }
 
 class JsonShape {
@@ -53,6 +62,10 @@ class JsonShape {
     // Escaping can only expand the string. A bounded slice suffices for native escaping.
     this.text(JSON.stringify(value.length <= end ? value : value.slice(0, end)));
   }
+
+  key(value: string): void {
+    this.string(value);
+  }
 }
 
 function asJson(value: unknown, key: string | number): unknown {
@@ -67,7 +80,7 @@ function omitted(value: unknown): boolean {
   return value === undefined || typeof value === "function" || typeof value === "symbol";
 }
 
-function visit(shape: JsonShape, value: unknown): void {
+function visit(shape: JsonWriter, value: unknown): void {
   if (shape.done) return;
   if (value === null || omitted(value)) {
     shape.text("null");
@@ -95,7 +108,7 @@ function visit(shape: JsonShape, value: unknown): void {
       if (omitted(child)) continue;
       if (!first) shape.text(",");
       first = false;
-      if (!shape.done) shape.string(key);
+      if (!shape.done) shape.key(key);
       shape.text(":");
       visit(shape, child);
     }
@@ -105,16 +118,20 @@ function visit(shape: JsonShape, value: unknown): void {
   }
 }
 
+export function writeJson(writer: JsonWriter, value: unknown): void {
+  visit(writer, asJson(value, ""));
+}
+
 export function jsonLength(value: unknown): number {
   const shape = new JsonShape(0);
-  visit(shape, asJson(value, ""));
+  writeJson(shape, value);
   return shape.length;
 }
 
 export function jsonPrefix(value: unknown, limit: number): string {
   if (limit <= 0) return "";
   const shape = new JsonShape(limit);
-  visit(shape, asJson(value, ""));
+  writeJson(shape, value);
   return shape.prefix;
 }
 

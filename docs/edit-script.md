@@ -35,7 +35,7 @@ The next step is to test the resumed session.
 | `drop_all_think n` | Remove unprotected thinking entries above `n` tokens from the start index onward. Optional; allowed once, on the line immediately after `start`. |
 | `#N keep` | Retain the selected entry in full. |
 | `#N drop` | Remove the selected entry from future model requests. |
-| `#N truncate n` | Keep up to `n` UTF-8 bytes of text, followed by `...[TRUNCATED]`. Thinking entries use a token limit instead; see below. |
+| `#N truncate n` | Shorten each selected entry to a budget of `n` UTF-8 bytes. Thinking entries use a token limit instead; see below. |
 | `#N truncate :text` | Replace one entry's content with the text after the colon. |
 | `#N~M truncate :text` | Drop editable entries in the range and insert one summary after `#M`, even when `#M` is protected or dropped. |
 | `summary>` | Append a multiline summary containing every following line. |
@@ -45,7 +45,9 @@ Use `#N op` for one entry or `#N~M op` for an inclusive range. List indexed edit
 
 ### Truncation and replacement
 
-Numeric limits are nonnegative integers. Text truncation keeps whole UTF-8 characters; the marker is outside the byte limit. Both numeric and text truncation remove all images from the entries they edit.
+Numeric limits are nonnegative integers. For tool arguments, the extension keeps valid JSON by shortening string values without removing keys or array elements. A shortened value ends with `…` when the marker fits within the byte limit.
+
+If the JSON structure alone exceeds `n`, or the entry is ordinary text, the extension keeps whole UTF-8 characters from the start and adds `...[TRUNCATED]` outside the limit. Both numeric and text truncation remove all images from the entries they edit.
 
 Text replacements accept `:text` or matching single quotes, double quotes, or backticks:
 
