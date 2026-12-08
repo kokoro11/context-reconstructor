@@ -151,6 +151,41 @@ test("a request after a saved reconstruction can reuse the edited history withou
   }
 });
 
+test("an already attempted request skips the branch view until the conversation advances", async () => {
+  const { session, faux, manager, errors } = await fixture(false, undefined, {
+    "context-reconstructor": { noMidRunTrigger: false, trigger: { type: "context-tokens", value: 1500 } },
+  });
+  const buildProjection = manager.buildSessionProjection;
+  try {
+    const plannedFor: string[] = [];
+    const retained = LONG_ANSWER.slice(0, 6400).trimEnd();
+    faux.setResponses([
+      fauxAssistantMessage(LONG_ANSWER),
+      (context) => { plannedFor.push(userText(context)); return plan(`#2 start\n#2 truncate :${retained}`); },
+      (context) => { plannedFor.push(userText(context)); return plan("#1 start\n#1 keep"); },
+    ]);
+    await session.prompt("Initial question.");
+    const first = buildProjection.call(manager).messages;
+    const edited = await session.extensionRunner.emitContext(first);
+    assert.deepEqual(edited.find((message) => message.role === "assistant")?.content, [fauxText(retained)]);
+    assert.equal(plannedFor.length, 1);
+
+    manager.buildSessionProjection = () => { throw new Error("The same request should not need a branch view"); };
+    assert.deepEqual(await session.extensionRunner.emitContext(first), edited);
+    assert.deepEqual(errors, []);
+    assert.equal(plannedFor.length, 1);
+
+    manager.buildSessionProjection = buildProjection;
+    manager.appendMessage({ role: "user", content: "New question.", timestamp: Date.now() });
+    await session.extensionRunner.emitContext(manager.buildSessionProjection().messages);
+    assert.equal(plannedFor.length, 2);
+    assert.match(plannedFor[1], /New question\./);
+  } finally {
+    manager.buildSessionProjection = buildProjection;
+    session.dispose();
+  }
+});
+
 test("inline and tail summaries stay separate from a single THINK replacement in Pi requests", async () => {
   const { session, faux, chat, errors } = await fixture(true);
   try {

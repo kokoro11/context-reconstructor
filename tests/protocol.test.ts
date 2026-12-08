@@ -551,6 +551,30 @@ test("editing a result in place preserves its native tool call", () => {
   assert.deepEqual(result.content, [{ type: "text", text: "shorter result" }]);
 });
 
+test("editing plain text does not look up the calls in an unrelated tool exchange", () => {
+  const session = SessionManager.inMemory(process.cwd());
+  let lookups = 0;
+  session.appendMessage(fauxAssistantMessage({
+    ...fauxToolCall("lookup", {}),
+    get id() {
+      lookups++;
+      return "call";
+    },
+  }));
+  session.appendMessage({
+    role: "toolResult", toolCallId: "call", toolName: "lookup", isError: false, timestamp: 2,
+    content: [fauxText("Original result.")],
+  });
+  session.appendMessage(fauxAssistantMessage("Original answer."));
+  const rows = indexHistory(session.buildSessionProjection());
+  const before = lookups;
+
+  const record = resolveEdits("#3 start\n#3 truncate :Short answer.", rows);
+  assert.deepEqual(record.edits, [[rows[3].key, { text: "Short answer." }]]);
+  assert.equal(record.detached, undefined);
+  assert.equal(lookups, before);
+});
+
 function parallelTools() {
   const session = SessionManager.inMemory(process.cwd());
   session.appendMessage({ role: "user", timestamp: 1, content: "do both jobs" });

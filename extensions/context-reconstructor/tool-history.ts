@@ -3,43 +3,53 @@
 import type { Edit, Row } from "./history.ts";
 import type { PlanRejection } from "./script.ts";
 
+function followsCall(row: Row): boolean {
+  return row.role === "SYSTEM" || row.message.role === "toolResult";
+}
+
 export function planToolHistory(
-  rows: readonly Row[], edits: ReadonlyMap<string, Edit>, start: number, rangeSummaries?: ReadonlyMap<string, string>,
+  rows: readonly Row[], targets: readonly number[], edits: ReadonlyMap<string, Edit>, start: number,
+  rangeSummaries?: ReadonlyMap<string, string>,
 ): { detached?: string[] } | PlanRejection {
   let keys: string[] | undefined;
-  for (let i = 0; i < rows.length;) {
+  let checkedThrough = 0;
+  // Targets are ordered by row, so several edits in the same exchange need only one check.
+  for (const target of targets) {
+    if (target < checkedThrough) continue;
+    let i = target;
+    while (i > 0 && followsCall(rows[i])) i--;
     const assistant = rows[i].message;
     if (assistant.role !== "assistant") {
-      i++;
+      i = target;
+      while (i < rows.length && followsCall(rows[i])) i++;
+      checkedThrough = i;
       continue;
     }
-    const calls = new Map<string, { index: number; result?: number }>();
+    while (i > 0 && rows[i - 1].message === assistant) i--;
+    let calls: Map<string, { index: number; result?: number }> | undefined;
     let changedSignedThinking = false;
     let firstSignedThinking = -1;
     while (i < rows.length && rows[i].message === assistant) {
       const { key, block, edit, detached } = rows[i];
-      if (block?.type === "toolCall" && !edit && !detached) calls.set(block.id, { index: i });
+      if (block?.type === "toolCall" && !edit && !detached) {
+        (calls ??= new Map()).set(block.id, { index: i });
+      }
       if (block?.type === "thinking" && block.thinkingSignature && !edit) {
         if (edits.has(key)) changedSignedThinking = true;
         else if (firstSignedThinking === -1) firstSignedThinking = i;
       }
       i++;
     }
-    if (!calls.size) continue;
-
-    while (i < rows.length) {
+    while (i < rows.length && followsCall(rows[i])) {
       const row = rows[i];
-      if (row.role === "SYSTEM") {
-        i++;
-        continue;
-      }
-      if (row.message.role !== "toolResult") break;
-      const call = calls.get(row.message.toolCallId);
-      if (call && !row.detached && row.role === "TOOLRESULT") {
-        call.result = i;
+      if (calls && !row.detached && row.role === "TOOLRESULT" && row.message.role === "toolResult") {
+        const call = calls.get(row.message.toolCallId);
+        if (call) call.result = i;
       }
       i++;
     }
+    checkedThrough = i;
+    if (!calls) continue;
 
     let detached: Set<number> | undefined;
     const detach = (index: number) => (detached ??= new Set()).add(index);

@@ -29,6 +29,10 @@ import { registerTreeCheckpoints } from "./tree.ts";
 
 type Reconstruction = { status: "applied" } | ReconstructionOutcome;
 
+function isConversationMessage(message: AgentMessage): boolean {
+  return message.role !== "system" && !(message.role === "bashExecution" && message.excludeFromContext);
+}
+
 function historyTip(manager: ExtensionContext["sessionManager"]): string | undefined {
   // Our notices and planner usage advance the leaf without changing the indexed history.
   let entry = manager.getLeafEntry();
@@ -66,7 +70,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
   let shuttingDown = false;
   let atUserStart = false;
   let stopAfterReply: (() => void) | undefined;
-  let lastAttempt: { entryId: string; model: ExtensionContext["model"] } | undefined;
+  let lastAttempt: { entryId: string; tip: string; model: ExtensionContext["model"] } | undefined;
   let settings = DEFAULT_SETTINGS;
 
   function disarmAfterReply(): void {
@@ -87,15 +91,35 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     editedHistory.clear();
   }
 
+  function alreadyAttempted(ctx: ExtensionContext): boolean {
+    if (!lastAttempt || lastAttempt.model !== ctx.model) return false;
+    const manager = ctx.sessionManager;
+    // Notices, usage and other metadata can advance the leaf without changing the conversation.
+    for (let entry = manager.getLeafEntry(); entry; entry = entry.parentId ? manager.getEntry(entry.parentId) : undefined) {
+      if (entry.id === lastAttempt.tip) return true;
+      if (entry.type === "context_edit" || entry.type === "compaction" || entry.type === "branch_summary" ||
+          entry.type === "custom_message" || (entry.type === "message" && isConversationMessage(entry.message))) return false;
+    }
+    return false;
+  }
+
+  function claimAutomatic(projection: HistoryProjection, ctx: ExtensionContext): boolean {
+    if (active) return false;
+    // Use the original conversation position so applying an edit doesn't rearm the same attempt.
+    const latest = projection.entries.findLast(({ messages }) => messages.some(isConversationMessage))?.sourceEntry.id;
+    if (!latest) return false;
+    const tip = ctx.sessionManager.getLeafEntry()!.id;
+    if (lastAttempt?.entryId === latest && lastAttempt.model === ctx.model) {
+      lastAttempt.tip = tip;
+      return false;
+    }
+    lastAttempt = { entryId: latest, tip, model: ctx.model };
+    return true;
+  }
+
   async function tryAutomatic(
     rows: Row[], projection: HistoryProjection, ctx: ExtensionContext, tokensBefore: number,
   ): Promise<boolean> {
-    // Use the original conversation position so applying an edit doesn't rearm the same attempt.
-    const latest = projection.entries.findLast(({ messages }) => messages.some((message) =>
-      message.role !== "system" && !(message.role === "bashExecution" && message.excludeFromContext),
-    ))?.sourceEntry.id;
-    if (active || !latest || (lastAttempt?.entryId === latest && lastAttempt.model === ctx.model)) return false;
-    lastAttempt = { entryId: latest, model: ctx.model };
     const currentUser = rows.findLast((row) => row.role === "USER");
     if (currentUser) currentUser.protected = true;
     const result = await reconstruct(projection, rows, ctx, "", tokensBefore, false);
@@ -108,7 +132,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     const trigger = threshold(settings.trigger, pi, ctx.model);
     if (trigger === Infinity || active) return;
     const reply = event.messages.findLast((message) => message.role === "assistant");
-    if (!reply || reply.stopReason === "error" || reply.stopReason === "aborted") return;
+    if (!reply || reply.stopReason === "error" || reply.stopReason === "aborted" || alreadyAttempted(ctx)) return;
     const manager = ctx.sessionManager;
     const tip = manager.getLeafEntry()?.id;
     const tokens = sessionTokens(manager, () => manager.buildSessionProjection().messages, hasEdits);
@@ -132,7 +156,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     const tokensBefore = manager.getLeafEntry()?.id === tip ? tokensAtEnd : sessionTokens(manager, messages, hasEdits);
     if (tokensBefore === null || tokensBefore <= trigger) return;
     const projection = event.entries.length ? manager.buildSessionProjection() : { messages, entries };
-    if (!matchesHistory(projection, messages)) return;
+    if (!matchesHistory(projection, messages) || !claimAutomatic(projection, ctx)) return;
     await tryAutomatic(indexHistory(projection), projection, ctx, tokensBefore);
   }
 
@@ -317,7 +341,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     const mayTrigger = !settings.noMidRunTrigger || atUserStart;
     atUserStart = false;
     const trigger = mayTrigger ? threshold(settings.trigger, pi, ctx.model) : Infinity;
-    const check = !active && trigger !== Infinity;
+    const check = !active && trigger !== Infinity && !alreadyAttempted(ctx);
     const replay = hasEdits;
     if (!replay && !check) return;
     const tokensBefore = check ? sessionTokens(ctx.sessionManager, from, replay) : null;
@@ -331,7 +355,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     const projection = ctx.sessionManager.buildSessionProjection();
     if (!matchesHistory(projection, from)) return;
     let rows: Row[] | undefined;
-    if (needsPlan) {
+    if (needsPlan && claimAutomatic(projection, ctx)) {
       rows = indexHistory(projection);
       if (await tryAutomatic(rows, projection, ctx, tokensBefore)) return editedHistory.request(from);
     }

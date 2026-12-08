@@ -28,12 +28,23 @@ export function resolvePlan(
   const { start, instructions, dropThinkLimit, summary, skipped } = parsed;
   const edits = new Map<string, Edit>();
   let rangeSummaries: Map<string, string> | undefined;
+  let toolTargets: number[] | undefined;
   let next = start;
+  // Edits and range anchors arrive in row order; tool checks can jump from one exchange to the next.
+  const editRow = (row: Row, index: number, edit: Edit) => {
+    edits.set(row.key, edit);
+    const { block } = row;
+    if (row.message.role === "toolResult" || block?.type === "toolCall" ||
+        (row.message.role === "assistant" && edit?.summary) ||
+        (block?.type === "thinking" && block.thinkingSignature && !row.edit)) {
+      (toolTargets ??= []).push(index);
+    }
+  };
   const dropThinkingBefore = (end: number) => {
     if (dropThinkLimit === undefined) return;
     for (let i = next; i < end; i++) {
       const row = rows[i];
-      if (exceedsThinkLimit(row, dropThinkLimit)) edits.set(row.key, null);
+      if (exceedsThinkLimit(row, dropThinkLimit)) editRow(row, i, null);
     }
   };
   for (const instruction of instructions) {
@@ -43,29 +54,33 @@ export function resolvePlan(
     dropThinkingBefore(from);
     next = to + 1;
     if (op === "keep") continue;
-    if (op === "replace" && instruction.range) {
-      (rangeSummaries ??= new Map()).set(rows[to].key, instruction.text);
-    }
     for (let i = from; i <= to; i++) {
       const row = rows[i];
       if (row.protected) continue;
       if (op === "drop" || (op === "replace" && instruction.range)) {
-        edits.set(row.key, null);
+        editRow(row, i, null);
       } else if (op === "replace") {
         const { text } = instruction;
-        edits.set(row.key, row.role === "SUMMARY" ? { text, summary: true } : { text });
+        editRow(row, i, row.role === "SUMMARY" ? { text, summary: true } : { text });
       } else if (row.role === "THINK") {
-        if (rowTokens(row) > Math.min(instruction.limit, dropThinkLimit ?? instruction.limit)) edits.set(row.key, null);
+        if (rowTokens(row) > Math.min(instruction.limit, dropThinkLimit ?? instruction.limit)) editRow(row, i, null);
       } else {
         const text = stub(row, instruction.limit);
-        edits.set(row.key, row.role === "SUMMARY" ? { text, summary: true } : { text });
+        editRow(row, i, row.role === "SUMMARY" ? { text, summary: true } : { text });
+      }
+    }
+    if (op === "replace" && instruction.range) {
+      const anchor = rows[to];
+      (rangeSummaries ??= new Map()).set(anchor.key, instruction.text);
+      if (anchor.message.role === "assistant" || anchor.message.role === "toolResult" || anchor.role === "SYSTEM") {
+        (toolTargets ??= []).push(to);
       }
     }
   }
   dropThinkingBefore(rows.length);
 
   if (edits.size || summary) {
-    const toolHistory = edits.size ? planToolHistory(rows, edits, start, rangeSummaries) : {};
+    const toolHistory = edits.size && toolTargets ? planToolHistory(rows, toolTargets, edits, start, rangeSummaries) : {};
     if ("reason" in toolHistory) return toolHistory;
     const { detached } = toolHistory;
     return {
