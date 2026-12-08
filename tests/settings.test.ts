@@ -4,8 +4,33 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { contentText, getCurrentSystemMessage, getSystemMessageText, type TranscriptContext } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { RECORD_TYPE } from "../extensions/context-reconstructor/history.ts";
 import { answerText, fixture, LONG_ANSWER, userText } from "./fixture.ts";
+
+test("a reply below the reconstruction threshold needs no new session projection at settlement", async () => {
+  const { session, faux, errors } = await fixture(false, undefined, {
+    "context-reconstructor": { trigger: { type: "context-tokens", value: 1500 } },
+  });
+  const buildProjection = SessionManager.prototype.buildSessionProjection;
+  let projections = 0;
+  try {
+    faux.setResponses([() => {
+      // Begin after Pi has prepared the normal model request.
+      SessionManager.prototype.buildSessionProjection = function () {
+        projections++;
+        return buildProjection.call(this);
+      };
+      return fauxAssistantMessage("Short answer.");
+    }]);
+    await session.prompt("Short question.");
+    assert.equal(projections, 0);
+    assert.deepEqual(errors, []);
+  } finally {
+    SessionManager.prototype.buildSessionProjection = buildProjection;
+    session.dispose();
+  }
+});
 
 test("the default trigger uses the model's reserve and leaves recent assistant entries editable", async () => {
   const { session, faux, manager, errors } = await fixture(true, undefined, {

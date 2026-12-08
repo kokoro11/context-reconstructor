@@ -49,7 +49,7 @@ The entry point replaces native compaction by cancelling `session_before_compact
 
 `history.ts` verifies that the request still matches the branch projection before applying positional edits. Stable session entry and content block IDs bind the script to this history. The branch stores a sparse, versioned `custom` record of resolved edits per reconstruction. Replaying edits by ID avoids renumbering old records when earlier rows disappear. Range summaries use the last selected row's ID, including when that row is dropped; the position of each custom record anchors its optional tail summary.
 
-With `noMidRunTrigger` enabled, `before_agent_start` arms the first request for a new user prompt. Tool follow-ups and retries still replay edits. The planner also checks at `agent_before_settle`, where the assistant reply and tool results are persisted and Pi has drained its continuations. It does not request a new agent turn.
+With `noMidRunTrigger` enabled, `before_agent_start` arms the first request for a new user prompt. Tool follow-ups and retries still replay edits. `agent_end` reads saved usage and subscribes to `agent_before_settle` only when the threshold is exceeded. Pi builds full branch previews for that event, so short replies skip the previews. The one-shot handler validates the settled history after Pi drains continuations; it does not request a new agent turn. A new low-level run gets its own check, and `agent_settled` releases any unused subscription.
 
 `editor-progress.ts` uses Pi 1.8.0's compaction status slot in the editor border. It captures the TUI when Pi binds the extension context so the spinner can also run outside streaming. Re-test this slot when updating Pi. `progress.ts` handles Escape for reconstruction alone and sends a progress widget to RPC clients. Automatic reconstruction uses Pi's normal message queue. The terminal prompt loop already waits for `/reconstruct`; concurrent SDK and RPC prompts wait at `input`, then resume through Pi unchanged. Manual reconstruction guards session and branch changes so pending input stays in its original conversation. Shutdown clears the loader and releases held input without sending it.
 
@@ -63,7 +63,7 @@ For `THINK` token limits, `history.ts` uses reported reasoning usage when a resp
 
 `session-size.ts` reads recent session entries for the starting count. It uses the newest valid assistant usage or reconstruction checkpoint and adds messages since then. Before any usage exists, it estimates the messages without asking Pi to build a session view. An intervening native edit or compaction invalidates an older count. `index.ts` renders each valid draft once, estimates the result including summary markup and reported hidden reasoning tokens, and saves the counts for the card and tree.
 
-`edited-history.ts` keeps one rendered snapshot of the active branch. An accepted draft replaces it; planning, previews, and outgoing requests reuse it. On a request hit, it validates Pi's messages against the saved original prefix and reads only newer entries from the session. It builds the full branch view on a miss or when preparing a new plan. Older context edits, native compaction, and additions that could move a deferred summary invalidate the fast path. Branch changes and shutdown clear the snapshot. Requests take unchanged messages from Pi's request copy and copy the edited messages separately so later handlers cannot change the retained snapshot.
+`edited-history.ts` keeps one rendered snapshot of the active branch. An accepted draft replaces it; planning, previews, and outgoing requests reuse it. On a request hit, it validates Pi's messages against the saved original prefix and reads only newer entries from the session. It builds the full branch view on a miss or when preparing a new plan. Ordinary tool results append directly; a result or system update that belongs before a deferred summary falls back to replay. Older context edits and native compaction also invalidate the fast path. Branch changes and shutdown clear the snapshot. Requests take unchanged messages from Pi's request copy and copy the edited messages separately so later handlers cannot change the retained snapshot.
 
 ## Planning requests
 
@@ -71,7 +71,7 @@ For `THINK` token limits, `history.ts` uses reported reasoning usage when a resp
 
 `json-shape.ts` measures tool JSON without generating the serialized body and stops previews at their requested length. The planning budget and hint rows share measured lengths across retries.
 
-With `prefixMode` enabled, `native-request.ts` observes the Pi SDK's final transcript, routed model, and options at `ModelRuntime.streamSimple`, after context handlers and image filtering. The observer is scoped to the session ID and cleared on branch changes and shutdown. If the last prompt still matches the branch projection, planning reuses its native messages and appends newer conversation messages. When there is no matching prompt, it uses the branch's rendered messages. Re-test the private `ModelRegistry.runtime` access when updating Pi.
+With `prefixMode` enabled, `native-request.ts` observes the Pi SDK's final transcript, routed model, and options at `ModelRuntime.streamSimple`, after context handlers and image filtering. The observer is scoped to the session ID and cleared on branch changes and shutdown. Planning compares the last prompt's raw input to the current history, converting individual pairs only if they differ. On a match it reuses the sent prefix and converts only newer messages, with Pi's current image setting applied to the result. Without a match it converts the branch's rendered history. Re-test the private `ModelRegistry.runtime` access when updating Pi.
 
 `request-context.ts` preserves the session key, cache retention, and provider payload hooks in prefix mode. It asks adapters to avoid updating their continuation state where supported. `cache-boundary.ts` keeps explicit Anthropic, compatible Chat Completions, and Bedrock cache markers on shared history. Adapters with implicit caching, including OpenAI Responses, manage their own boundaries. In isolated mode, `request-context.ts` sets `cacheRetention: "none"` and uses a new session ID. Neither mode runs the agent's tool loop.
 
@@ -90,7 +90,7 @@ Before changing the tested version, run the full suite and inspect these integra
 | Integration | Check |
 | --- | --- |
 | `context_with_system` and session projection | Edited requests still correspond to the active branch's saved entries. |
-| `agent_before_settle` | Automatic planning waits for the full assistant run and pending input. |
+| `agent_end` / `agent_before_settle` | Below-threshold replies skip branch previews; automatic planning waits for the full assistant run and pending input. |
 | `ModelRegistry.runtime` / `ModelRuntime.streamSimple` | Native request capture retains the routed model, options, and provider payload. |
 | Editor compaction status slot | Progress appears for manual and automatic planning, and clears on completion or cancellation. |
 | `InteractiveMode.showTreeSelector` | Checkpoints select the original records without changing native branch summaries. |

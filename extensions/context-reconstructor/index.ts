@@ -4,6 +4,7 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import {
   SettingsManager,
   type AgentBeforeSettleEvent,
+  type AgentEndEvent,
   type ExtensionAPI,
   type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
@@ -64,8 +65,14 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
   let active: ReturnType<typeof startReconstruction> | undefined;
   let shuttingDown = false;
   let atUserStart = false;
+  let stopAfterReply: (() => void) | undefined;
   let lastAttempt: { entryId: string; model: ExtensionContext["model"] } | undefined;
   let settings = DEFAULT_SETTINGS;
+
+  function disarmAfterReply(): void {
+    stopAfterReply?.();
+    stopAfterReply = undefined;
+  }
 
   function clearRun(): void {
     const run = active;
@@ -76,6 +83,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     }
     atUserStart = false;
     lastAttempt = undefined;
+    disarmAfterReply();
     editedHistory.clear();
   }
 
@@ -95,15 +103,35 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     return result.status === "applied";
   }
 
-  async function afterAssistant(event: AgentBeforeSettleEvent, ctx: ExtensionContext): Promise<void> {
+  function armAfterReply(event: AgentEndEvent, ctx: ExtensionContext): void {
+    disarmAfterReply();
+    const trigger = threshold(settings.trigger, pi, ctx.model);
+    if (trigger === Infinity || active) return;
+    const reply = event.messages.findLast((message) => message.role === "assistant");
+    if (!reply || reply.stopReason === "error" || reply.stopReason === "aborted") return;
+    const manager = ctx.sessionManager;
+    const tip = manager.getLeafEntry()?.id;
+    const tokens = sessionTokens(manager, () => manager.buildSessionProjection().messages, hasEdits);
+    if (tokens === null || tokens <= trigger) return;
+
+    // Pi builds full branch previews merely because a boundary handler is registered.
+    // Keep the actionable event for eligible runs so Pi still owns continuations and its input queue.
+    stopAfterReply = pi.on("agent_before_settle", (event, ctx) => afterAssistant(event, ctx, tip, tokens));
+  }
+
+  async function afterAssistant(
+    event: AgentBeforeSettleEvent, ctx: ExtensionContext, tip: string | undefined, tokensAtEnd: number,
+  ): Promise<void> {
+    disarmAfterReply();
     const { context, outcome } = event;
     if (outcome !== "completed" || event.continue || context.pendingMessages.length || active) return;
     const trigger = threshold(settings.trigger, pi, ctx.model);
     if (trigger === Infinity) return;
     const { contextMessages: messages, contextEntries: entries } = context;
-    const tokensBefore = sessionTokens(ctx.sessionManager, messages, hasEdits);
+    const manager = ctx.sessionManager;
+    const tokensBefore = manager.getLeafEntry()?.id === tip ? tokensAtEnd : sessionTokens(manager, messages, hasEdits);
     if (tokensBefore === null || tokensBefore <= trigger) return;
-    const projection = event.entries.length ? ctx.sessionManager.buildSessionProjection() : { messages, entries };
+    const projection = event.entries.length ? manager.buildSessionProjection() : { messages, entries };
     if (!matchesHistory(projection, messages)) return;
     await tryAutomatic(indexHistory(projection), projection, ctx, tokensBefore);
   }
@@ -120,9 +148,9 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     const requestSettings = SettingsManager.inMemory(pi.getSettings());
     const blockImages = requestSettings.getBlockImages();
     const history = hasEdits ? editedHistory.read(projection, rows) : projection.messages;
-    const messages = providerMessages(history, blockImages);
     const { prefixMode, summaryGuide } = settings;
-    const native = prefixMode ? nativeRequest.forPlanning(ctx, model, messages, blockImages) : { model, messages };
+    const native = prefixMode ? nativeRequest.forPlanning(ctx, model, history, blockImages)
+      : { model, messages: providerMessages(history, blockImages) };
     const source = { ...native, prefixMode };
     return { source, requestSettings, buildPrompt: preparePlan(source, rows, instructions, summaryGuide) };
   }
@@ -183,7 +211,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
                 // Match the timestamp used when this tail summary is replayed from the saved record.
                 messages[messages.length - 1].timestamp = Date.parse(checkpoint.timestamp);
               }
-              editedHistory.remember(projection, messages, checkpoint.id);
+              editedHistory.remember(projection, messages, checkpoint.id, !!record.summary);
               hasEdits = true;
               return { status: "applied" };
             }
@@ -224,7 +252,8 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     settings = readSettings(pi, (message) => notice(message, "warning"));
     if (settings.prefixMode) nativeRequest.start(ctx);
     if (settings.noMidRunTrigger && settings.trigger.type !== "never") {
-      pi.on("agent_before_settle", afterAssistant);
+      pi.on("agent_end", armAfterReply);
+      pi.on("agent_settled", disarmAfterReply);
     }
   });
   pi.on("before_agent_start", (event) => {

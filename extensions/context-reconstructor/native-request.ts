@@ -1,13 +1,12 @@
 /** Reuse Pi's most recent provider-facing transcript and request options within the same session. */
 
-import { isDeepStrictEqual } from "node:util";
 import {
   getInitialSystemMessage, normalizeContext, toToolDeclaration, type Context, type Message, type ModelsSimpleStreamOptions,
 } from "@earendil-works/pi-ai";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { ExtensionAPI, ExtensionContext, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { sentCacheMessages, supportsExplicitBoundary, type CacheMessages } from "./cache-boundary.ts";
-import { providerMessages, type PlannerModel } from "./request-context.ts";
+import { providerMessages, providerPrefixEnd, type PlannerModel } from "./request-context.ts";
 
 type Observe = (model: PlannerModel, context: Context, options: ModelsSimpleStreamOptions) => ModelsSimpleStreamOptions;
 type Watch = { stop(): void; sessions: Map<string, Observe> };
@@ -88,21 +87,20 @@ export function createNativeRequest(pi: ExtensionAPI) {
       stop?.();
       stop = undefined;
     },
-    forPlanning(ctx: ExtensionContext, model: PlannerModel, messages: Message[], blockImages: boolean) {
+    forPlanning(ctx: ExtensionContext, model: PlannerModel, history: AgentMessage[], blockImages: boolean) {
       const snapshot = last?.selected === model && last.thinkingLevel === ctx.thinkingLevel ? last : undefined;
       if (snapshot) {
-        const baseline = providerMessages(snapshot.messages, blockImages);
-        if (baseline.length <= messages.length &&
-            baseline.every((message, i) => isDeepStrictEqual(message, messages[i]))) {
-          const actual = blockImages ? providerMessages(snapshot.actual, true) : snapshot.actual;
+        const end = providerPrefixEnd(snapshot.messages, history, blockImages);
+        if (end >= 0) {
           return {
             model: snapshot.model,
-            messages: actual.concat(messages.slice(baseline.length)),
+            messages: providerMessages(history.slice(end), blockImages, snapshot.actual),
             options: snapshot.options,
             cache: snapshot.cache,
           };
         }
       }
+      let messages = providerMessages(history, blockImages);
       if (!getInitialSystemMessage(messages)) {
         // Some imported sessions have no recorded prompt or tools yet.
         const tools = new Map(pi.getAllTools().map((tool) => [tool.name, tool]));

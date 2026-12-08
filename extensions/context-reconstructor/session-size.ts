@@ -7,7 +7,9 @@ import { messageTokens } from "./token-size.ts";
 
 export type SessionTail = Pick<ExtensionContext["sessionManager"], "getLeafEntry" | "getEntry">;
 
-export function sessionTokens(manager: SessionTail, messages: readonly AgentMessage[], edited: boolean): number | null {
+export function sessionTokens(
+  manager: SessionTail, messages: readonly AgentMessage[] | (() => readonly AgentMessage[]), edited: boolean,
+): number | null {
   let trailing = 0;
   for (let entry = manager.getLeafEntry(); entry; entry = entry.parentId ? manager.getEntry(entry.parentId) : undefined) {
     if (entry.type === "message") {
@@ -24,9 +26,10 @@ export function sessionTokens(manager: SessionTail, messages: readonly AgentMess
     } else if (entry.type === "context_edit") {
       // A native edit invalidates both older provider usage and any reconstruction checkpoint.
       if (edited) return null;
+      const current = typeof messages === "function" ? messages() : messages;
       let tokens = 0;
-      for (let i = 0; i < messages.length; i++) {
-        tokens += messageTokens(messages[i]);
+      for (let i = 0; i < current.length; i++) {
+        tokens += messageTokens(current[i]);
       }
       return tokens;
     } else if (entry.type !== "custom_message" && entry.type !== "branch_summary") {

@@ -3,7 +3,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { sessionEntryToContextMessages, type SessionEntry } from "@earendil-works/pi-coding-agent";
-import { indexHistory, RECORD_TYPE, renderHistory, type HistoryProjection, type Row } from "./history.ts";
+import { indexHistory, readRecord, RECORD_TYPE, renderHistory, type HistoryProjection, type Row } from "./history.ts";
 import type { SessionTail } from "./session-size.ts";
 
 type Snapshot = {
@@ -12,6 +12,7 @@ type Snapshot = {
   raw: AgentMessage[];
   messages: AgentMessage[];
   positions: WeakMap<AgentMessage, number>;
+  deferredSummary: boolean;
 };
 
 function revisesPrefix(entry: SessionEntry): boolean {
@@ -19,13 +20,42 @@ function revisesPrefix(entry: SessionEntry): boolean {
     (entry.type === "custom" && entry.customType === RECORD_TYPE);
 }
 
+function hasDeferredSummary({ entries }: HistoryProjection, hasSummary: boolean): boolean {
+  let results: Set<string> | undefined;
+  // Only the last unfinished exchange can defer a summary past the end of this snapshot.
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const { sourceEntry, messages } = entries[i];
+    if (!hasSummary && sourceEntry.type === "custom" && sourceEntry.customType === RECORD_TYPE) {
+      hasSummary = !!readRecord(sourceEntry.data)?.summary;
+    }
+    for (let j = messages.length - 1; j >= 0; j--) {
+      const message = messages[j];
+      if (message.role === "system" || (message.role === "bashExecution" && message.excludeFromContext)) continue;
+      if (message.role === "toolResult") {
+        (results ??= new Set()).add(message.toolCallId);
+        continue;
+      }
+      if (!hasSummary || message.role !== "assistant") return false;
+      for (let k = 0; k < message.content.length; k++) {
+        const block = message.content[k];
+        if (block.type === "toolCall" && !results?.has(block.id)) return true;
+      }
+      return false;
+    }
+  }
+  return false;
+}
+
 function append(snapshot: Snapshot, messages: readonly AgentMessage[], from: number, tip: string): boolean {
-  for (let i = from; i < messages.length; i++) {
-    const message = messages[i];
-    if (message.role === "bashExecution" && message.excludeFromContext) continue;
-    // A system message or tool result can move a summary deferred at an unfinished exchange.
-    if (message.role === "system" || message.role === "toolResult") return false;
-    break;
+  if (snapshot.deferredSummary) {
+    for (let i = from; i < messages.length; i++) {
+      const message = messages[i];
+      if (message.role === "bashExecution" && message.excludeFromContext) continue;
+      // These still belong ahead of the summary. A new exchange starts after it.
+      if (message.role === "system" || message.role === "toolResult") return false;
+      snapshot.deferredSummary = false;
+      break;
+    }
   }
   for (let i = from; i < messages.length; i++) {
     const message = messages[i];
@@ -91,13 +121,19 @@ function matchRequest(snapshot: Snapshot, manager: SessionTail, request: readonl
 export function createEditedHistory() {
   let snapshot: Snapshot | undefined;
 
-  function remember(projection: HistoryProjection, messages: AgentMessage[], tip = projection.entries.at(-1)?.sourceEntry.id) {
+  function remember(
+    projection: HistoryProjection,
+    messages: AgentMessage[],
+    tip = projection.entries.at(-1)?.sourceEntry.id,
+    newTailSummary = false,
+  ) {
     const positions = new WeakMap<AgentMessage, number>();
     for (let i = 0; i < projection.messages.length; i++) {
       positions.set(projection.messages[i], i);
     }
     snapshot = {
       head: projection.entries[0]?.sourceEntry.id, tip, raw: projection.messages.slice(), messages, positions,
+      deferredSummary: hasDeferredSummary(projection, newTailSummary),
     };
     return messages;
   }

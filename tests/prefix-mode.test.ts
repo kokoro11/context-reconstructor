@@ -72,3 +72,32 @@ test("default planning extends Pi's native request, reads its cache, and never e
     session.dispose();
   }
 });
+
+test("a reused prefix drops images when image reading is turned off", async () => {
+  const { session, faux, errors } = await fixture(false, undefined, { images: { autoResize: false } });
+  try {
+    const requests: TranscriptContext[] = [];
+    faux.setResponses([
+      (context) => { requests.push(context); return fauxAssistantMessage("Evidence."); },
+      (context) => { requests.push(context); return fauxAssistantMessage("#1 start\n#1 keep"); },
+    ]);
+    await session.prompt("Inspect the attachment.", {
+      images: [{
+        type: "image", mimeType: "image/png", data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a3uoAAAAASUVORK5CYII=",
+      }],
+    });
+    session.settingsManager.setBlockImages(true);
+    await session.prompt("/reconstruct");
+    const [sent, planning] = requests;
+    const attachment = sent.messages[1];
+    assert.ok(attachment.role === "user" && Array.isArray(attachment.content) && attachment.content[1]?.type === "image");
+    assert.deepEqual(planning.messages.slice(0, sent.messages.length), [
+      sent.messages[0],
+      { ...attachment, content: [fauxText("Inspect the attachment."), fauxText("Image reading is disabled.")] },
+    ]);
+    assert.equal(planning.messages.at(-2)?.role, "assistant");
+    assert.deepEqual(errors, []);
+  } finally {
+    session.dispose();
+  }
+});

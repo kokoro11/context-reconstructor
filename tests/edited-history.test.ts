@@ -83,6 +83,26 @@ test("an edit to older session content replaces the cached prefix", () => {
   assert.equal(amended.content, "Native edit");
 });
 
+test("a new tool result extends the cached history after a settled summary", () => {
+  const session = SessionManager.inMemory(process.cwd());
+  session.appendMessage(fauxAssistantMessage("Original answer"));
+  session.appendCustomEntry(RECORD_TYPE, { version: 1, edits: [], summary: "Carry this fact." } satisfies RecordData);
+  session.appendMessage(fauxAssistantMessage(fauxToolCall("lookup", {}, { id: "call" })));
+  const cache = createEditedHistory();
+  const rendered = cache.read(session.buildSessionProjection());
+
+  session.appendMessage({
+    role: "toolResult", toolCallId: "call", toolName: "lookup", isError: false, timestamp: 2,
+    content: [{ type: "text", text: "Evidence" }],
+  });
+  const incoming = structuredClone(session.buildSessionProjection().messages);
+  assert.equal(cache.matchRequest(session, incoming), "matched");
+  const outgoing = cache.request(incoming);
+  assert.deepEqual(outgoing.map((message) => message.role), ["assistant", "user", "assistant", "toolResult"]);
+  assert.equal(outgoing.at(-1), incoming.at(-1));
+  assert.equal(rendered.length, 4);
+});
+
 test("a late tool result still goes before a saved tail summary", () => {
   const session = SessionManager.inMemory(process.cwd());
   session.appendMessage(fauxAssistantMessage(fauxToolCall("lookup", {}, { id: "call" })));
@@ -94,6 +114,8 @@ test("a late tool result still goes before a saved tail summary", () => {
     role: "toolResult", toolCallId: "call", toolName: "lookup", isError: false, timestamp: 2,
     content: [{ type: "text", text: "Evidence" }],
   });
-  const updated = cache.read(session.buildSessionProjection());
+  const projection = session.buildSessionProjection();
+  assert.equal(cache.matchRequest(session, projection.messages), "miss");
+  const updated = cache.read(projection);
   assert.deepEqual(updated.map((message) => message.role), ["assistant", "toolResult", "user"]);
 });

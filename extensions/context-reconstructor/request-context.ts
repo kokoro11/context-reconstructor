@@ -1,5 +1,6 @@
 /** Convert session messages and select provider options for both planning modes. */
 
+import { isDeepStrictEqual } from "node:util";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { uuidv7, type Message, type ModelsSimpleStreamOptions, type TextContent } from "@earendil-works/pi-ai";
 import { convertToLlm, type SettingsManager, type ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -16,12 +17,13 @@ export type PlanningSource = {
 
 const BLOCKED_IMAGE: TextContent = { type: "text", text: "Image reading is disabled." };
 
-export function providerMessages(messages: AgentMessage[], blockImages: boolean): Message[] {
+export function providerMessages(messages: AgentMessage[], blockImages: boolean, prefix?: Message[]): Message[] {
   const converted = convertToLlm(messages);
-  if (!blockImages) return converted;
+  const result = prefix ? prefix.concat(converted) : converted;
+  if (!blockImages) return result;
   // Planning does not go through Pi's SDK image filter.
-  for (let i = 0; i < converted.length; i++) {
-    const message = converted[i];
+  for (let i = 0; i < result.length; i++) {
+    const message = result[i];
     if ((message.role !== "user" && message.role !== "toolResult") || typeof message.content === "string" ||
         !message.content.some((block) => block.type === "image")) continue;
     const content: TextContent[] = [];
@@ -29,9 +31,34 @@ export function providerMessages(messages: AgentMessage[], blockImages: boolean)
       const text = block.type === "image" ? BLOCKED_IMAGE : block;
       if (text.text !== BLOCKED_IMAGE.text || content.at(-1)?.text !== text.text) content.push(text);
     }
-    converted[i] = { ...message, content };
+    result[i] = { ...message, content };
   }
-  return converted;
+  return result;
+}
+
+function excluded(message: AgentMessage): boolean {
+  return message.role === "bashExecution" && message.excludeFromContext === true;
+}
+
+/** Find where new provider-visible history starts, without converting the shared prefix. */
+export function providerPrefixEnd(
+  previous: readonly AgentMessage[], current: readonly AgentMessage[], blockImages: boolean,
+): number {
+  let end = 0;
+  for (let i = 0; i < previous.length; i++) {
+    const prior = previous[i];
+    if (excluded(prior)) continue;
+    while (end < current.length && excluded(current[end])) end++;
+    if (end === current.length) return -1;
+    const next = current[end++];
+    if (isDeepStrictEqual(prior, next)) continue;
+    // A changed raw message may still produce the same provider message, e.g.
+    // when only extension metadata or a blocked image has changed.
+    if (!isDeepStrictEqual(providerMessages([prior], blockImages)[0], providerMessages([next], blockImages)[0])) {
+      return -1;
+    }
+  }
+  return end;
 }
 
 export function planningOptions(
