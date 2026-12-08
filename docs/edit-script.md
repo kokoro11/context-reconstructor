@@ -90,8 +90,8 @@ Cancellation, failure, and a plan that keeps everything leave the existing conte
 
 ## Results and cache measurements
 
-The result card records entry and summary counts, the estimated token change, and the percentage compressed at the time of reconstruction. These estimates include summary markup and reported hidden reasoning tokens where available.
+The result card compares the session's token count before reconstruction with an estimate of the edited conversation. The estimate includes summary markup and reported hidden reasoning tokens where available. The card and tree use the saved counts, so later messages do not change them.
 
-`CH` divides the cache tokens read by the accepted planning request by the context token count Pi displayed before reconstruction. A retry can exceed 100% when the provider also cached part of the planning message. The card omits `CH` when Pi has no context count.
+`CH` divides the cache tokens read by the accepted planning request by the context token count before reconstruction. A retry can exceed 100% when the provider also cached part of the planning message. The card omits the token change and `CH` when no starting count is available.
 
 Planning cards show how many conversation messages were included without storing a second copy of their contents.

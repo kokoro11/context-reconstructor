@@ -8,7 +8,7 @@ Source filenames below are relative to `extensions/context-reconstructor/`.
 - **Edit-Script or history rendering:** Read [the protocol reference](docs/edit-script.md), `guidance.ts`, `script.ts`, `plan.ts`, `tool-history.ts`, and `history-markup.ts`; verify with `tests/protocol.test.ts` and `tests/pi.test.ts`.
 - **Planning or caching:** Read [planning requests](DEV.md#planning-requests), `planner.ts`, `native-request.ts`, `request-context.ts`, and `cache-boundary.ts`; verify with `tests/prefix-mode.test.ts` and `tests/prefix-wire.test.ts`.
 - **Settings or trigger timing:** Read [settings](docs/settings.md), `settings.ts`, and `tests/settings.test.ts`.
-- **Cards, preview, progress, or cancellation:** Read `transcript.ts`, `metrics.ts`, `preview.ts`, `progress.ts`, and `editor-progress.ts`; verify with `tests/pi.test.ts` and `tests/progress.test.ts`.
+- **Cards, preview, progress, or cancellation:** Read `transcript.ts`, `preview.ts`, `progress.ts`, and `editor-progress.ts`; verify with `tests/pi.test.ts` and `tests/progress.test.ts`.
 - **Tree navigation:** Read `tree.ts` and `tests/tree.test.ts`; checkpoint display must preserve native branch selection and summarization.
 - **Verification:** Use `tests/fixture.ts` for credential-free Pi sessions and follow [the checks](DEV.md#checks).
 - **Documentation:** Keep user guidance in [README.md](README.md) and `docs/settings.md` / `docs/edit-script.md`; keep maintenance procedures in [DEV.md](DEV.md).

@@ -60,9 +60,7 @@ Pi represents several indexed rows in one assistant message. `renderHistory` reu
 
 For `THINK` token limits, `history.ts` uses reported reasoning usage when a response has exactly one thinking block. Otherwise it estimates from readable text; opaque payload bytes are provider metadata.
 
-`metrics.ts` measures the indexed history before and after applying the resolved plan, including summary markup and reported hidden reasoning tokens. The saved edit record keeps this measurement for the result card as the conversation grows.
-
-The SDK exposes compaction accounting for Pi's canonical session projection. It may show a different token count from the request-time projection; the extension's threshold is evaluated on the latter.
+`index.ts` reads Pi's context count before planning. After an extension edit, it uses later assistant usage or starts from the saved checkpoint's estimate and adds messages appended since then. It renders each valid draft once and estimates that result directly, including summary markup and reported hidden reasoning tokens. An accepted draft supplies both the saved counts for the card and tree and the messages for any request already waiting.
 
 ## Planning requests
 

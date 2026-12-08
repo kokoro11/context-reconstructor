@@ -75,9 +75,11 @@ function reconstructionStats({ edits, summary, rangeSummaries, stats }: RecordDa
   if (!stats) return `${changes}; ${written}`;
 
   const { kept, tokensBefore, tokensAfter } = stats;
+  const counts = `${changes}; ${entryCount(kept)} kept, ${written}`;
+  if (tokensBefore === null) return counts;
   const delta = tokensAfter - tokensBefore;
   const percent = tokensBefore ? Math.round(-delta / tokensBefore * 1000) / 10 : 0;
-  return `${changes}; ${entryCount(kept)} kept, ${written}; ${delta > 0 ? "+" : ""}${delta} tokens, ${percent}% compressed`;
+  return `${counts}; ${delta > 0 ? "+" : ""}${delta} tokens, ${percent}% compressed`;
 }
 
 function reconstructionDetail({ script, rangeSummaries, summary }: RecordData): CardDetail | undefined {

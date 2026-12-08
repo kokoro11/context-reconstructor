@@ -14,9 +14,9 @@ export type Edit = { text: string; summary?: true } | null;
 
 export interface ReconstructionStats {
   kept: number;
-  tokensBefore: number;
+  tokensBefore: number | null;
   tokensAfter: number;
-  /** Planning cache reads divided by Pi's pre-reconstruction context size. */
+  /** Planning cache reads divided by the pre-reconstruction context size. */
   cacheHitRate?: number;
 }
 

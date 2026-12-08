@@ -6,7 +6,7 @@ import { stripVTControlCharacters } from "node:util";
 import type { TranscriptContext } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
 import { initTheme, InteractiveMode, type TreeSelectorComponent } from "@earendil-works/pi-coding-agent";
-import { RECORD_TYPE } from "../extensions/context-reconstructor/history.ts";
+import { readRecord, RECORD_TYPE } from "../extensions/context-reconstructor/history.ts";
 import { answerText, fixture, userText } from "./fixture.ts";
 
 const treeSettings = { branchSummary: { reserveTokens: 2048 } };
@@ -66,7 +66,10 @@ test("the default tree shows the reconstruction checkpoint and selection restore
     const getTree = manager.getTree;
     const initial = openTree();
     const screen = stripVTControlCharacters(initial.render(120).join("\n"));
-    assert.match(screen, /Original evidence\.[\s\S]*\[reconstruct\]: \d+ → \d+ tokens/);
+    const stats = readRecord(entry.data)?.stats;
+    assert.ok(stats && stats.tokensBefore !== null);
+    assert.match(screen, /Original evidence\.[\s\S]*\[reconstruct\]/);
+    assert.ok(screen.includes(`${stats.tokensBefore.toLocaleString()} → ${stats.tokensAfter.toLocaleString()} tokens`));
     assert.doesNotMatch(screen, /context-reconstructor:notice|Carry this fact/);
     assert.equal(initial.getTreeList().getSelectedNode()?.entry.id, checkpoint);
     assert.equal(manager.getTree, getTree);

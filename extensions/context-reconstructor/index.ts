@@ -8,10 +8,10 @@ import {
   type AgentBeforeSettleEvent,
   type ExtensionAPI,
   type ExtensionContext,
+  type SessionProjection,
 } from "@earendil-works/pi-coding-agent";
 import { registerEditorProgress } from "./editor-progress.ts";
-import { indexHistory, protectHistory, readRecord, RECORD_TYPE, renderHistory, type Row } from "./history.ts";
-import { contextTokens } from "./metrics.ts";
+import { indexHistory, protectHistory, readRecord, RECORD_TYPE, renderHistory, type Edit, type Row } from "./history.ts";
 import { createNativeRequest } from "./native-request.ts";
 import { resolvePlan } from "./plan.ts";
 import { MAX_PLAN_ATTEMPTS, PLAN_WINDOW_ERROR, preparePlan, requestScript, type PreviousAttempt } from "./planner.ts";
@@ -23,7 +23,8 @@ import { DEFAULT_SETTINGS, readSettings, threshold } from "./settings.ts";
 import { NOTICE_TYPE, registerTranscript, replyDetail, requestDetail, type CardDetail, type ReconstructionOutcome } from "./transcript.ts";
 import { registerTreeCheckpoints } from "./tree.ts";
 
-type Reconstruction = { status: "applied" } | ReconstructionOutcome;
+type Reconstruction = { status: "applied"; messages: AgentMessage[] } | ReconstructionOutcome;
+type ProjectedEntries = SessionProjection["entries"];
 
 function historyTip(manager: ExtensionContext["sessionManager"]): string | undefined {
   // Our notices and planner usage advance the leaf without changing the indexed history.
@@ -35,18 +36,42 @@ function historyTip(manager: ExtensionContext["sessionManager"]): string | undef
   return entry?.id;
 }
 
-function recentUsage(messages: AgentMessage[], model: ExtensionContext["model"], after: number): number {
-  let trailing = 0;
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const message = messages[i];
-    if (message.role === "assistant" && message.timestamp > after && message.model === model?.id &&
-        message.provider === model.provider && message.stopReason !== "error" && message.stopReason !== "aborted") {
-      const tokens = calculateContextTokens(message.usage);
-      if (tokens > 0) return tokens + trailing;
+function sessionTokens(ctx: ExtensionContext, editedEntries?: ProjectedEntries): number | null {
+  // Pi's session count doesn't include our edits until a later reply reports usage.
+  if (editedEntries) {
+    let trailing = 0;
+    for (let i = editedEntries.length - 1; i >= 0; i--) {
+      const { sourceEntry, messages } = editedEntries[i];
+      if (sourceEntry.type === "custom" && sourceEntry.customType === RECORD_TYPE) {
+        const record = readRecord(sourceEntry.data);
+        if (record) return record.stats ? record.stats.tokensAfter + trailing : null;
+      }
+      for (let j = messages.length - 1; j >= 0; j--) {
+        const message = messages[j];
+        if (message.role === "assistant" && message.stopReason !== "error" && message.stopReason !== "aborted") {
+          const tokens = calculateContextTokens(message.usage);
+          if (tokens > 0) return tokens + trailing;
+        }
+        trailing += estimateTokens(message);
+      }
     }
-    trailing += estimateTokens(message);
   }
-  return 0;
+  return ctx.getContextUsage()?.tokens ?? null;
+}
+
+function estimateEditedTokens(messages: readonly AgentMessage[], rows: readonly Row[], changes: ReadonlyMap<string, Edit>): number {
+  let tokens = 0;
+  for (let i = 0; i < messages.length; i++) {
+    tokens += estimateTokens(messages[i]);
+  }
+  for (let i = 0; i < rows.length; i++) {
+    const { key, block, reasoningTokens, edit } = rows[i];
+    if (block?.type === "thinking" && reasoningTokens !== undefined && !edit && !changes.has(key)) {
+      // Pi's estimate already includes the visible thinking text.
+      tokens += Math.max(0, reasoningTokens - Math.ceil(block.thinking.length / 4));
+    }
+  }
+  return tokens;
 }
 
 export default function contextReconstructor(pi: ExtensionAPI): void {
@@ -55,11 +80,11 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
   registerTreeCheckpoints(pi);
   const nativeRequest = createNativeRequest(pi);
   const { notice } = transcript;
-  let editTime: number | undefined;
+  let hasEdits = false;
   let active: ReturnType<typeof startReconstruction> | undefined;
   let shuttingDown = false;
   let atUserStart = false;
-  let lastAttempt: { message: string; model: ExtensionContext["model"] } | undefined;
+  let lastAttempt: { entryId: string; model: ExtensionContext["model"] } | undefined;
   let settings = DEFAULT_SETTINGS;
 
   function clearRun(): void {
@@ -73,15 +98,20 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     lastAttempt = undefined;
   }
 
-  async function tryAutomatic(rows: Row[], ctx: ExtensionContext, estimate: number): Promise<boolean> {
-    const latest = rows.findLast((row) => row.role !== "SYSTEM")?.key;
-    if (active || !latest || (lastAttempt?.message === latest && lastAttempt.model === ctx.model)) return false;
-    lastAttempt = { message: latest, model: ctx.model };
+  async function tryAutomatic(
+    rows: Row[], entries: ProjectedEntries, ctx: ExtensionContext, tokensBefore: number, messages?: AgentMessage[],
+  ): Promise<AgentMessage[] | undefined> {
+    // Use the original conversation position so applying an edit doesn't rearm the same attempt.
+    const latest = entries.findLast(({ messages }) => messages.some((message) =>
+      message.role !== "system" && !(message.role === "bashExecution" && message.excludeFromContext),
+    ))?.sourceEntry.id;
+    if (active || !latest || (lastAttempt?.entryId === latest && lastAttempt.model === ctx.model)) return;
+    lastAttempt = { entryId: latest, model: ctx.model };
     const currentUser = rows.findLast((row) => row.role === "USER");
     if (currentUser) currentUser.protected = true;
-    const result = await reconstruct(rows, ctx, "", estimate);
+    const result = await reconstruct(rows, ctx, "", tokensBefore, false, messages);
     if ((result.status === "failed" || result.status === "cancelled") && !shuttingDown) transcript.finish(result);
-    return result.status === "applied";
+    if (result.status === "applied") return result.messages;
   }
 
   async function afterAssistant(event: AgentBeforeSettleEvent, ctx: ExtensionContext): Promise<void> {
@@ -90,37 +120,35 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     const trigger = threshold(settings.trigger, pi, ctx.model);
     if (trigger === Infinity) return;
     const { contextMessages: messages, contextEntries: entries } = context;
-    const usage = recentUsage(messages, ctx.model, editTime ?? 0);
-    const originalEstimate = editTime === undefined ? contextTokens(messages) : 0;
-    if (editTime === undefined && Math.max(usage, originalEstimate) <= trigger) return;
-    const rows = event.entries.length
-      ? indexHistory(ctx.sessionManager.buildSessionProjection(), messages)
-      : indexHistory({ messages, entries });
+    const projection = event.entries.length ? ctx.sessionManager.buildSessionProjection() : { messages, entries };
+    const tokensBefore = sessionTokens(ctx, hasEdits ? projection.entries : undefined);
+    if (tokensBefore === null || tokensBefore <= trigger) return;
+    const rows = indexHistory(projection, messages);
     if (!rows) return;
-    const estimate = editTime === undefined ? originalEstimate : contextTokens(renderHistory(rows));
-    if (Math.max(usage, estimate) > trigger) await tryAutomatic(rows, ctx, estimate);
+    await tryAutomatic(rows, projection.entries, ctx, tokensBefore);
   }
 
   function restore(ctx: ExtensionContext): void {
     clearRun();
     nativeRequest.clear();
-    const lastEdit = ctx.sessionManager.getBranch().findLast((entry) =>
+    hasEdits = ctx.sessionManager.getBranch().some((entry) =>
       entry.type === "custom" && entry.customType === RECORD_TYPE && readRecord(entry.data) !== undefined,
     );
-    editTime = lastEdit ? Date.parse(lastEdit.timestamp) : undefined;
   }
 
-  function planning(rows: Row[], ctx: ExtensionContext, model: PlannerModel, instructions: string) {
+  function planning(rows: Row[], ctx: ExtensionContext, model: PlannerModel, instructions: string, history = renderHistory(rows)) {
     const requestSettings = SettingsManager.inMemory(pi.getSettings());
     const blockImages = requestSettings.getBlockImages();
-    const messages = providerMessages(renderHistory(rows), blockImages);
+    const messages = providerMessages(history, blockImages);
     const { prefixMode, summaryGuide } = settings;
     const native = prefixMode ? nativeRequest.forPlanning(ctx, model, messages, blockImages) : { model, messages };
     const source = { ...native, prefixMode };
     return { source, requestSettings, buildPrompt: preparePlan(source, rows, instructions, summaryGuide) };
   }
 
-  async function reconstruct(rows: Row[], ctx: ExtensionContext, instructions: string, originalEstimate?: number): Promise<Reconstruction> {
+  async function reconstruct(
+    rows: Row[], ctx: ExtensionContext, instructions: string, tokensBefore: number | null, manual: boolean, history?: AgentMessage[],
+  ): Promise<Reconstruction> {
     if (active) return { status: "unchanged", reason: "Reconstruction is already running." };
     if (!ctx.model) return { status: "unchanged", reason: "Select a model before reconstructing." };
     protectHistory(rows, settings.protectedMessages);
@@ -129,13 +157,12 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     }
     const model = ctx.model;
     const tip = historyTip(ctx.sessionManager);
-    const sessionTokens = ctx.getContextUsage()?.tokens ?? 0;
-    const run = startReconstruction(ctx, originalEstimate === undefined);
+    const run = startReconstruction(ctx, manual);
     active = run;
     const { controller } = run;
     const signal = ctx.signal ? AbortSignal.any([ctx.signal, controller.signal]) : controller.signal;
     try {
-      const { source, requestSettings, buildPrompt } = planning(rows, ctx, model, instructions);
+      const { source, requestSettings, buildPrompt } = planning(rows, ctx, model, instructions, history);
       let previous: PreviousAttempt | undefined;
       for (let attempt = 1; ; attempt++) {
         const prompt = buildPrompt(previous);
@@ -158,16 +185,24 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
         }
         let rejection: PlanRejection;
         if ("script" in plan) {
-          const resolved = resolvePlan(plan.script, rows, originalEstimate);
+          const resolved = resolvePlan(plan.script, rows);
           if ("record" in resolved) {
-            const { record } = resolved;
-            if (originalEstimate === undefined || record.stats.tokensAfter < record.stats.tokensBefore) {
-              if (sessionTokens > 0) {
-                record.stats.cacheHitRate = plan.response.usage.cacheRead / sessionTokens;
+            const { record, options } = resolved;
+            const messages = renderHistory(rows, options);
+            const tokensAfter = estimateEditedTokens(messages, rows, options.changes);
+            if (manual || (tokensBefore !== null && tokensAfter < tokensBefore)) {
+              record.script = plan.script;
+              record.stats = { kept: rows.length - record.edits.length, tokensBefore, tokensAfter };
+              if (tokensBefore !== null && tokensBefore > 0) {
+                record.stats.cacheHitRate = plan.response.usage.cacheRead / tokensBefore;
               }
-              pi.appendEntry(RECORD_TYPE, { ...record, script: plan.script });
-              editTime = Date.now();
-              return { status: "applied" };
+              pi.appendEntry(RECORD_TYPE, record);
+              if (record.summary !== undefined) {
+                // Match the timestamp used when this tail summary is replayed from the saved record.
+                messages[messages.length - 1].timestamp = Date.parse(ctx.sessionManager.getLeafEntry()!.timestamp);
+              }
+              hasEdits = true;
+              return { status: "applied", messages };
             }
             rejection = { reason: "The edit plan would not reduce the context size.", retry: true };
           } else {
@@ -253,8 +288,10 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
         notice("Wait for the current request to finish before reconstructing.", "warning");
         return;
       }
-      const rows = indexHistory(ctx.sessionManager.buildSessionProjection());
-      const result = await reconstruct(rows, ctx, args.trim());
+      const projection = ctx.sessionManager.buildSessionProjection();
+      const rows = indexHistory(projection);
+      const tokensBefore = sessionTokens(ctx, hasEdits ? projection.entries : undefined);
+      const result = await reconstruct(rows, ctx, args.trim(), tokensBefore, true);
       if (shuttingDown || result.status === "applied") return;
       transcript.finish(result);
     },
@@ -268,25 +305,21 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     const mayTrigger = !settings.noMidRunTrigger || atUserStart;
     atUserStart = false;
     const trigger = mayTrigger ? threshold(settings.trigger, pi, ctx.model) : Infinity;
-    const hasEdits = editTime !== undefined;
-    if (!hasEdits && (active || trigger === Infinity)) return;
-    const usage = trigger === Infinity ? 0 : recentUsage(from, ctx.model, editTime ?? 0);
-    const originalEstimate = !hasEdits && trigger !== Infinity ? contextTokens(from) : 0;
-    if (!hasEdits && Math.max(usage, originalEstimate) <= trigger) return;
+    const check = !active && trigger !== Infinity;
+    const replay = hasEdits;
+    if (!replay && !check) return;
+    const original = replay ? null : sessionTokens(ctx);
+    if (!replay && (original === null || original <= trigger)) return;
     const projection = ctx.sessionManager.buildSessionProjection();
     const rows = indexHistory(projection, from);
     if (!rows) return;
-    const messages = hasEdits ? renderHistory(rows) : undefined;
-    const estimate = messages && trigger !== Infinity ? contextTokens(messages) : originalEstimate;
-    if (Math.max(usage, estimate) > trigger && await tryAutomatic(rows, ctx, estimate)) {
-      const updated = indexHistory(ctx.sessionManager.buildSessionProjection(), from);
-      if (updated) {
-        const message = updated.findLast((row) => row.role !== "SYSTEM")?.key;
-        if (message) lastAttempt = { message, model: ctx.model };
-        return renderHistory(updated);
-      }
+    const messages = replay ? renderHistory(rows) : from;
+    const tokensBefore = check && replay ? sessionTokens(ctx, projection.entries) : original;
+    if (tokensBefore !== null && tokensBefore > trigger) {
+      const edited = await tryAutomatic(rows, projection.entries, ctx, tokensBefore, messages);
+      if (edited) return edited;
     }
-    return messages;
+    if (replay) return messages;
   }
 
   pi.on("context_with_system", async (event, ctx) => {

@@ -3,10 +3,10 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { test } from "node:test";
-import { contentText, getCurrentSystemMessage, getCurrentTools, type TranscriptContext } from "@earendil-works/pi-ai";
+import { contentText, getCurrentTools, type TranscriptContext } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { estimateTokens, SessionManager } from "@earendil-works/pi-coding-agent";
-import { RECORD_TYPE } from "../extensions/context-reconstructor/history.ts";
+import { readRecord, RECORD_TYPE } from "../extensions/context-reconstructor/history.ts";
 import { answerText, fixture, LONG_ANSWER, userText } from "./fixture.ts";
 
 function plan(script: string) {
@@ -85,6 +85,49 @@ test("automatic reconstruction replaces a rejected draft before sending the edit
   }
 });
 
+test("an automatic request rejects a larger edit and sends the accepted checkpoint's history", async () => {
+  const { session, faux, manager, chat } = await fixture(true, undefined, {
+    "context-reconstructor": { noMidRunTrigger: false },
+  });
+  try {
+    let outgoing!: TranscriptContext;
+    let following!: TranscriptContext;
+    let tokensBefore: number | null | undefined;
+    faux.setResponses([
+      fauxAssistantMessage(LONG_ANSWER),
+      () => {
+        tokensBefore = session.getContextUsage()?.tokens;
+        return plan("#2 start\nsummary>\n" + "Additional detail. ".repeat(40));
+      },
+      (context) => {
+        assert.match(hintText(context), /The edit plan would not reduce the context size\./);
+        assert.equal(manager.getBranch().some((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE), false);
+        return plan("#2 start\n#2 drop\nsummary>\nKeep the evidence.");
+      },
+      (context) => { outgoing = context; return fauxAssistantMessage("Continued."); },
+      (context) => { following = context; return fauxAssistantMessage("Finished."); },
+    ]);
+    await session.prompt("Initial request.");
+    await session.prompt("Continue.");
+    const checkpoint = manager.getBranch().find((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE);
+    assert.ok(checkpoint?.type === "custom");
+    const stats = readRecord(checkpoint.data)?.stats;
+    assert.ok(stats);
+    assert.equal(stats.tokensBefore, tokensBefore);
+    assert.equal(stats.tokensAfter, outgoing.messages.reduce((total, message) => total + estimateTokens(message), 0));
+    assert.equal(answerText(outgoing), "");
+    const summary = outgoing.messages.at(-1);
+    assert.ok(summary?.role === "user");
+    assert.match(contentText(summary.content), /Keep the evidence\./);
+    assert.equal(summary.timestamp, Date.parse(checkpoint.timestamp));
+    await session.prompt("Follow up.");
+    assert.deepEqual(following.messages[outgoing.messages.length - 1], summary);
+    assert.equal(faux.getPendingResponseCount(), 0, chat.at(-1));
+  } finally {
+    session.dispose();
+  }
+});
+
 test("inline and tail summaries stay separate from a single THINK replacement in Pi requests", async () => {
   const { session, faux, chat, errors } = await fixture(true);
   try {
@@ -153,6 +196,12 @@ test("manual edits survive restart, reindex summaries, and stay on the branch th
       (context) => { requests.push(context); return fauxAssistantMessage("on the original branch"); },
     ]);
     await session.prompt("/reconstruct");
+    const nextCard = manager.getLeafEntry();
+    assert.ok(savedCard.type === "custom" && nextCard?.type === "custom");
+    const firstStats = readRecord(savedCard.data)?.stats;
+    const nextStats = readRecord(nextCard.data)?.stats;
+    assert.ok(firstStats && nextStats);
+    assert.equal(nextStats.tokensBefore, firstStats.tokensAfter);
     await session.prompt("continue here");
     await session.navigateTree(forkPoint);
     await session.prompt("continue there");
@@ -187,18 +236,24 @@ test("manual progress shows the guide, reused conversation and hint, then shows 
     const sessionTokens = session.getContextUsage()?.tokens;
     assert.ok(sessionTokens);
     const { messages } = manager.buildSessionProjection();
-    const system = getCurrentSystemMessage(messages);
+    const system = messages.find((message) => message.role === "system");
     assert.ok(system);
-    const originalTokens = estimateTokens(system) + 4 + 7; // User and assistant text.
+    const tokensAfter = estimateTokens(system) + 4 + 4; // User and edited assistant text.
     await session.prompt("/reconstruct keep the evidence");
     assert.deepEqual(manager.buildSessionProjection().messages, messages);
     assert.match(chatDuringPlanning ?? "", /\[reconstruct\].*ctrl\+o.*planning prompt/);
     const usage = manager.getBranch().find((entry) => entry.type === "usage" && entry.kind === RECORD_TYPE);
     assert.ok(usage?.type === "usage");
     const cachePercent = (100 * usage.usage.cacheRead / sessionTokens).toFixed(1);
-    assert.equal(renderEntry(manager.getLeafEntry()!, true, 2048),
+    const checkpoint = manager.getLeafEntry();
+    assert.ok(checkpoint?.type === "custom");
+    const stats = readRecord(checkpoint.data)?.stats;
+    assert.equal(stats?.tokensBefore, sessionTokens);
+    assert.equal(stats?.tokensAfter, tokensAfter);
+    const delta = sessionTokens - tokensAfter;
+    assert.equal(renderEntry(checkpoint, true, 2048),
       '[reconstruct] Context reconstructed: 0 entries dropped, 1 entry truncated; 2 entries kept, 0 summaries written; ' +
-      `-3 tokens, ${Number((300 / originalTokens).toFixed(1))}% compressed. (CH${cachePercent}%)\n\n#2 start\n#2 truncate :short evidence`);
+      `-${delta} tokens, ${Number((100 * delta / sessionTokens).toFixed(1))}% compressed. (CH${cachePercent}%)\n\n#2 start\n#2 truncate :short evidence`);
     await session.prompt("continue");
     assert.equal(answerText(outgoing), "short evidence");
     assert.equal(userText(outgoing), "initial request\ncontinue");

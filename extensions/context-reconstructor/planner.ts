@@ -1,10 +1,9 @@
 /** Ask the current Pi model for an Edit-Script in an isolated request. */
 
 import { contentText, normalizeContext, retryAssistantCall, type AssistantMessage, type TranscriptContext } from "@earendil-works/pi-ai";
-import type { ExtensionContext, SettingsManager } from "@earendil-works/pi-coding-agent";
+import { estimateTokens, type ExtensionContext, type SettingsManager } from "@earendil-works/pi-coding-agent";
 import { editGuide } from "./guidance.ts";
 import { rowImageCount, rowPreviewHead, rowTokens, type Row } from "./history.ts";
-import { contextTokens } from "./metrics.ts";
 import { utf8Prefix } from "./prefix.ts";
 import { planningOptions, type PlannerModel, type PlanningSource } from "./request-context.ts";
 import { extractTextScript, type PlanRejection } from "./script.ts";
@@ -98,9 +97,12 @@ export function preparePlan(
 ) {
   const conversation = prefixMode ? messages : messages.filter((message) => message.role !== "system");
   let conversationLength = 0;
-  for (const message of conversation)
-    if (message.role !== "system")
-      conversationLength++;
+  let conversationTokens = 0;
+  for (let i = 0; i < conversation.length; i++) {
+    const message = conversation[i];
+    if (message.role !== "system") conversationLength++;
+    conversationTokens += estimateTokens(message);
+  }
   const maxTokens = outputBudget(model);
 
   let systemPrompt: string | undefined = undefined;
@@ -113,7 +115,7 @@ export function preparePlan(
     prefix += `User focus: ${JSON.stringify(instructions)}\n\n`;
   prefix += "Now write the Edit-Script based on the Compaction Hint provided below.\nCompaction Hint:\n";
 
-  const hintBudget = (model.contextWindow - maxTokens - contextTokens(conversation)) * 2 - (systemPrompt?.length ?? 0) - prefix.length - 512;
+  const hintBudget = (model.contextWindow - maxTokens - conversationTokens) * 2 - (systemPrompt?.length ?? 0) - prefix.length - 512;
   return function buildPrompt(previous?: PreviousAttempt): PlanPrompt | undefined {
     if (maxTokens < 1)
       return;

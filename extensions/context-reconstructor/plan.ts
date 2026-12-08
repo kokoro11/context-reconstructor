@@ -1,7 +1,6 @@
 /** Resolve script instructions into sparse edits, keeping tool exchanges replayable. */
 
-import { rowHead, rowTokens, type Edit, type ReconstructionStats, type RecordData, type Row } from "./history.ts";
-import { measureReconstruction } from "./metrics.ts";
+import { rowHead, rowTokens, type Edit, type RecordData, type RenderOptions, type Row } from "./history.ts";
 import { utf8Prefix } from "./prefix.ts";
 import { parseScript, type PlanRejection } from "./script.ts";
 import { planToolHistory } from "./tool-history.ts";
@@ -22,8 +21,8 @@ function stub(row: Row, bytes: number): string {
 }
 
 export function resolvePlan(
-  source: string, rows: readonly Row[], originalEstimate?: number,
-): { record: RecordData & { stats: ReconstructionStats } } | PlanRejection {
+  source: string, rows: readonly Row[],
+): { record: RecordData; options: RenderOptions & { changes: ReadonlyMap<string, Edit> } } | PlanRejection {
   const parsed = parseScript(source, rows);
   if ("reason" in parsed) return parsed;
   const { start, instructions, dropThinkLimit, summary, skipped } = parsed;
@@ -69,13 +68,13 @@ export function resolvePlan(
     const toolHistory = edits.size ? planToolHistory(rows, edits, start, rangeSummaries) : {};
     if ("reason" in toolHistory) return toolHistory;
     const { detached } = toolHistory;
-    const stats = measureReconstruction(rows, {
-      changes: edits, summary, rangeSummaries, detached: detached && new Set(detached),
-    }, originalEstimate);
     return {
       record: {
         version: 1, edits: [...edits], summary, rangeSummaries: rangeSummaries && [...rangeSummaries],
-        detached, warning: skipped, stats,
+        detached, warning: skipped,
+      },
+      options: {
+        changes: edits, summary, rangeSummaries, detached: detached && new Set(detached),
       },
     };
   }
