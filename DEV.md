@@ -60,7 +60,9 @@ Pi represents several indexed rows in one assistant message. `renderHistory` reu
 
 For `THINK` token limits, `history.ts` uses reported reasoning usage when a response has exactly one thinking block. Otherwise it estimates from readable text; opaque payload bytes are provider metadata.
 
-`index.ts` reads Pi's context count before planning. After an extension edit, it uses later assistant usage or starts from the saved checkpoint's estimate and adds messages appended since then. It renders each valid draft once and estimates that result directly, including summary markup and reported hidden reasoning tokens. An accepted draft supplies both the saved counts for the card and tree and the messages for any request already waiting.
+`index.ts` reads Pi's context count before planning. After an extension edit, it uses later assistant usage or starts from the saved checkpoint's estimate and adds messages appended since then. It renders each valid draft once and estimates that result directly, including summary markup and reported hidden reasoning tokens. It saves the counts for the card and tree.
+
+`edited-history.ts` keeps one rendered snapshot of the active branch. An accepted draft replaces it; planning, previews, and outgoing requests reuse it. Ordinary additions extend the snapshot. Older context edits, native compaction, and additions that could move a deferred summary rebuild it. Branch changes and shutdown clear it. Normal requests take unchanged messages from Pi's request copy and copy the edited messages separately so later handlers cannot change the retained snapshot.
 
 ## Planning requests
 

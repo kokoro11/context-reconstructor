@@ -1,0 +1,83 @@
+/** Specify reuse and invalidation of the active branch's edited history. */
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { createEditedHistory } from "../extensions/context-reconstructor/edited-history.ts";
+import { indexHistory, RECORD_TYPE, renderHistory, type RecordData } from "../extensions/context-reconstructor/history.ts";
+
+test("a saved reconstruction is reused for previews and extended with new messages", () => {
+  const session = SessionManager.inMemory(process.cwd());
+  session.appendMessage({ role: "user", content: "Question", timestamp: 1 });
+  const reply = session.appendMessage(fauxAssistantMessage("Original answer"));
+  const original = session.buildSessionProjection();
+  const edit = { text: "Short answer" };
+  const key = `${reply}:0:0`;
+  const rendered = renderHistory(indexHistory(original), { changes: new Map([[key, edit]]) });
+  const entryId = session.appendCustomEntry(RECORD_TYPE, { version: 1, edits: [[key, edit]] } satisfies RecordData);
+  const cache = createEditedHistory();
+  cache.remember(original, rendered, entryId);
+  assert.equal(cache.read(session.buildSessionProjection()), rendered);
+
+  const followUp = { role: "user", content: "Continue", timestamp: 2 } as const;
+  session.appendMessage(followUp);
+  const projection = session.buildSessionProjection();
+  assert.equal(cache.read(projection), rendered);
+  assert.equal(rendered.length, 3);
+  assert.equal(rendered[2], followUp);
+});
+
+test("changes to outgoing messages leave the cached and saved history intact", () => {
+  const session = SessionManager.inMemory(process.cwd());
+  session.appendMessage({ role: "user", content: "Question", timestamp: 1 });
+  const reply = session.appendMessage(fauxAssistantMessage("Original answer"));
+  session.appendCustomEntry(RECORD_TYPE, {
+    version: 1, edits: [[`${reply}:0:0`, { text: "Short answer" }]],
+  } satisfies RecordData);
+  const projection = session.buildSessionProjection();
+  const cache = createEditedHistory();
+  const view = cache.read(projection);
+  const rawRequest = structuredClone(projection.messages);
+  const outgoing = cache.request(rawRequest);
+  assert.equal(outgoing[0], rawRequest[0]);
+  const [question, answer] = outgoing;
+  assert.ok(question.role === "user" && answer.role === "assistant" && answer.content[0].type === "text");
+  question.content = "Changed by a later handler";
+  answer.content[0].text = "Changed by a later handler";
+  const [cachedQuestion, cachedAnswer] = view;
+  const savedAnswer = session.buildSessionProjection().messages[1];
+  assert.ok(cachedQuestion.role === "user" && cachedAnswer.role === "assistant" && savedAnswer.role === "assistant");
+  assert.equal(cachedQuestion.content, "Question");
+  assert.deepEqual(cachedAnswer.content, [{ type: "text", text: "Short answer" }]);
+  assert.deepEqual(savedAnswer.content, [{ type: "text", text: "Original answer" }]);
+});
+
+test("an edit to older session content replaces the cached prefix", () => {
+  const session = SessionManager.inMemory(process.cwd());
+  const question = session.appendMessage({ role: "user", content: "Question", timestamp: 1 });
+  session.appendCustomEntry(RECORD_TYPE, { version: 1, edits: [], summary: "Carry this fact." } satisfies RecordData);
+  const cache = createEditedHistory();
+  const before = cache.read(session.buildSessionProjection());
+  session.appendContextEdit(question, { content: "Native edit" });
+  const after = cache.read(session.buildSessionProjection());
+  assert.notEqual(after, before);
+  const amended = after[0];
+  assert.ok(amended.role === "user");
+  assert.equal(amended.content, "Native edit");
+});
+
+test("a late tool result still goes before a saved tail summary", () => {
+  const session = SessionManager.inMemory(process.cwd());
+  session.appendMessage(fauxAssistantMessage(fauxToolCall("lookup", {}, { id: "call" })));
+  session.appendCustomEntry(RECORD_TYPE, { version: 1, edits: [], summary: "Carry this fact." } satisfies RecordData);
+  const cache = createEditedHistory();
+  assert.deepEqual(cache.read(session.buildSessionProjection()).map((message) => message.role), ["assistant", "user"]);
+
+  session.appendMessage({
+    role: "toolResult", toolCallId: "call", toolName: "lookup", isError: false, timestamp: 2,
+    content: [{ type: "text", text: "Evidence" }],
+  });
+  const updated = cache.read(session.buildSessionProjection());
+  assert.deepEqual(updated.map((message) => message.role), ["assistant", "toolResult", "user"]);
+});

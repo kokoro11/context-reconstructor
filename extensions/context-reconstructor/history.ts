@@ -98,14 +98,17 @@ function onlyThinkingIndex(content: readonly AssistantBlock[]): number {
   return index;
 }
 
-type HistoryProjection = Pick<SessionProjection, "entries" | "messages">;
+export type HistoryProjection = Pick<SessionProjection, "entries" | "messages">;
+
+/** Earlier extensions can alter a request; positional edits require Pi's matching transcript. */
+export function matchesHistory(projection: HistoryProjection, request: readonly AgentMessage[]): boolean {
+  return isDeepStrictEqual(projection.messages, request);
+}
 
 export function indexHistory(projection: HistoryProjection): Row[];
 export function indexHistory(projection: HistoryProjection, request: readonly AgentMessage[]): Row[] | undefined;
 export function indexHistory(projection: HistoryProjection, request?: readonly AgentMessage[]): Row[] | undefined {
-  // An earlier extension may have altered the transcript. A positional index is
-  // safe to use only when it still corresponds exactly to Pi's session projection.
-  if (request && !isDeepStrictEqual(request, projection.messages)) return undefined;
+  if (request && !matchesHistory(projection, request)) return undefined;
 
   const edits = new Map<string, Edit>();
   const detached = new Set<string>();

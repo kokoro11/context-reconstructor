@@ -10,8 +10,12 @@ import {
   type ExtensionContext,
   type SessionProjection,
 } from "@earendil-works/pi-coding-agent";
+import { createEditedHistory } from "./edited-history.ts";
 import { registerEditorProgress } from "./editor-progress.ts";
-import { indexHistory, protectHistory, readRecord, RECORD_TYPE, renderHistory, type Edit, type Row } from "./history.ts";
+import {
+  indexHistory, matchesHistory, protectHistory, readRecord, RECORD_TYPE, renderHistory,
+  type Edit, type HistoryProjection, type Row,
+} from "./history.ts";
 import { createNativeRequest } from "./native-request.ts";
 import { resolvePlan } from "./plan.ts";
 import { MAX_PLAN_ATTEMPTS, PLAN_WINDOW_ERROR, preparePlan, requestScript, type PreviousAttempt } from "./planner.ts";
@@ -23,7 +27,7 @@ import { DEFAULT_SETTINGS, readSettings, threshold } from "./settings.ts";
 import { NOTICE_TYPE, registerTranscript, replyDetail, requestDetail, type CardDetail, type ReconstructionOutcome } from "./transcript.ts";
 import { registerTreeCheckpoints } from "./tree.ts";
 
-type Reconstruction = { status: "applied"; messages: AgentMessage[] } | ReconstructionOutcome;
+type Reconstruction = { status: "applied" } | ReconstructionOutcome;
 type ProjectedEntries = SessionProjection["entries"];
 
 function historyTip(manager: ExtensionContext["sessionManager"]): string | undefined {
@@ -78,6 +82,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
   const transcript = registerTranscript(pi);
   registerEditorProgress(pi);
   registerTreeCheckpoints(pi);
+  const editedHistory = createEditedHistory();
   const nativeRequest = createNativeRequest(pi);
   const { notice } = transcript;
   let hasEdits = false;
@@ -96,22 +101,23 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     }
     atUserStart = false;
     lastAttempt = undefined;
+    editedHistory.clear();
   }
 
   async function tryAutomatic(
-    rows: Row[], entries: ProjectedEntries, ctx: ExtensionContext, tokensBefore: number, messages?: AgentMessage[],
-  ): Promise<AgentMessage[] | undefined> {
+    rows: Row[], projection: HistoryProjection, ctx: ExtensionContext, tokensBefore: number,
+  ): Promise<boolean> {
     // Use the original conversation position so applying an edit doesn't rearm the same attempt.
-    const latest = entries.findLast(({ messages }) => messages.some((message) =>
+    const latest = projection.entries.findLast(({ messages }) => messages.some((message) =>
       message.role !== "system" && !(message.role === "bashExecution" && message.excludeFromContext),
     ))?.sourceEntry.id;
-    if (active || !latest || (lastAttempt?.entryId === latest && lastAttempt.model === ctx.model)) return;
+    if (active || !latest || (lastAttempt?.entryId === latest && lastAttempt.model === ctx.model)) return false;
     lastAttempt = { entryId: latest, model: ctx.model };
     const currentUser = rows.findLast((row) => row.role === "USER");
     if (currentUser) currentUser.protected = true;
-    const result = await reconstruct(rows, ctx, "", tokensBefore, false, messages);
+    const result = await reconstruct(projection, rows, ctx, "", tokensBefore, false);
     if ((result.status === "failed" || result.status === "cancelled") && !shuttingDown) transcript.finish(result);
-    if (result.status === "applied") return result.messages;
+    return result.status === "applied";
   }
 
   async function afterAssistant(event: AgentBeforeSettleEvent, ctx: ExtensionContext): Promise<void> {
@@ -123,9 +129,8 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     const projection = event.entries.length ? ctx.sessionManager.buildSessionProjection() : { messages, entries };
     const tokensBefore = sessionTokens(ctx, hasEdits ? projection.entries : undefined);
     if (tokensBefore === null || tokensBefore <= trigger) return;
-    const rows = indexHistory(projection, messages);
-    if (!rows) return;
-    await tryAutomatic(rows, projection.entries, ctx, tokensBefore);
+    if (!matchesHistory(projection, messages)) return;
+    await tryAutomatic(indexHistory(projection), projection, ctx, tokensBefore);
   }
 
   function restore(ctx: ExtensionContext): void {
@@ -136,9 +141,10 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     );
   }
 
-  function planning(rows: Row[], ctx: ExtensionContext, model: PlannerModel, instructions: string, history = renderHistory(rows)) {
+  function planning(projection: HistoryProjection, rows: Row[], ctx: ExtensionContext, model: PlannerModel, instructions: string) {
     const requestSettings = SettingsManager.inMemory(pi.getSettings());
     const blockImages = requestSettings.getBlockImages();
+    const history = hasEdits ? editedHistory.read(projection, rows) : projection.messages;
     const messages = providerMessages(history, blockImages);
     const { prefixMode, summaryGuide } = settings;
     const native = prefixMode ? nativeRequest.forPlanning(ctx, model, messages, blockImages) : { model, messages };
@@ -147,7 +153,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
   }
 
   async function reconstruct(
-    rows: Row[], ctx: ExtensionContext, instructions: string, tokensBefore: number | null, manual: boolean, history?: AgentMessage[],
+    projection: HistoryProjection, rows: Row[], ctx: ExtensionContext, instructions: string, tokensBefore: number | null, manual: boolean,
   ): Promise<Reconstruction> {
     if (active) return { status: "unchanged", reason: "Reconstruction is already running." };
     if (!ctx.model) return { status: "unchanged", reason: "Select a model before reconstructing." };
@@ -162,7 +168,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     const { controller } = run;
     const signal = ctx.signal ? AbortSignal.any([ctx.signal, controller.signal]) : controller.signal;
     try {
-      const { source, requestSettings, buildPrompt } = planning(rows, ctx, model, instructions, history);
+      const { source, requestSettings, buildPrompt } = planning(projection, rows, ctx, model, instructions);
       let previous: PreviousAttempt | undefined;
       for (let attempt = 1; ; attempt++) {
         const prompt = buildPrompt(previous);
@@ -197,12 +203,14 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
                 record.stats.cacheHitRate = plan.response.usage.cacheRead / tokensBefore;
               }
               pi.appendEntry(RECORD_TYPE, record);
+              const checkpoint = ctx.sessionManager.getLeafEntry()!;
               if (record.summary !== undefined) {
                 // Match the timestamp used when this tail summary is replayed from the saved record.
-                messages[messages.length - 1].timestamp = Date.parse(ctx.sessionManager.getLeafEntry()!.timestamp);
+                messages[messages.length - 1].timestamp = Date.parse(checkpoint.timestamp);
               }
+              editedHistory.remember(projection, messages, checkpoint.id);
               hasEdits = true;
-              return { status: "applied", messages };
+              return { status: "applied" };
             }
             rejection = { reason: "The edit plan would not reduce the context size.", retry: true };
           } else {
@@ -291,13 +299,13 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
       const projection = ctx.sessionManager.buildSessionProjection();
       const rows = indexHistory(projection);
       const tokensBefore = sessionTokens(ctx, hasEdits ? projection.entries : undefined);
-      const result = await reconstruct(rows, ctx, args.trim(), tokensBefore, true);
+      const result = await reconstruct(projection, rows, ctx, args.trim(), tokensBefore, true);
       if (shuttingDown || result.status === "applied") return;
       transcript.finish(result);
     },
   });
   registerHintPreview(pi, () => settings.protectedMessages,
-    (rows, ctx, model, args) => planning(rows, ctx, model, args).buildPrompt());
+    (projection, rows, ctx, model, args) => planning(projection, rows, ctx, model, args).buildPrompt());
 
   async function projectRequest(from: AgentMessage[], ctx: ExtensionContext): Promise<AgentMessage[] | undefined> {
     // A submitted user prompt permits one check. Tool turns and retries still
@@ -311,15 +319,17 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     const original = replay ? null : sessionTokens(ctx);
     if (!replay && (original === null || original <= trigger)) return;
     const projection = ctx.sessionManager.buildSessionProjection();
-    const rows = indexHistory(projection, from);
-    if (!rows) return;
-    const messages = replay ? renderHistory(rows) : from;
+    if (!matchesHistory(projection, from)) return;
     const tokensBefore = check && replay ? sessionTokens(ctx, projection.entries) : original;
+    let rows: Row[] | undefined;
     if (tokensBefore !== null && tokensBefore > trigger) {
-      const edited = await tryAutomatic(rows, projection.entries, ctx, tokensBefore, messages);
-      if (edited) return edited;
+      rows = indexHistory(projection);
+      if (await tryAutomatic(rows, projection, ctx, tokensBefore)) return editedHistory.request(from);
     }
-    if (replay) return messages;
+    if (replay) {
+      editedHistory.read(projection, rows);
+      return editedHistory.request(from);
+    }
   }
 
   pi.on("context_with_system", async (event, ctx) => {

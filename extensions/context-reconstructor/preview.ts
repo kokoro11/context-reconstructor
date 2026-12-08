@@ -1,14 +1,14 @@
 /** Show the manual planner's hint in chat without creating a session entry. */
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { indexHistory, protectHistory, type Row } from "./history.ts";
+import { indexHistory, protectHistory, type HistoryProjection, type Row } from "./history.ts";
 import { PLAN_WINDOW_ERROR, type PlanPrompt } from "./planner.ts";
 import type { PlannerModel } from "./request-context.ts";
 import { plainText } from "./transcript.ts";
 
 export function registerHintPreview(
   pi: ExtensionAPI, protectedMessages: () => ReadonlySet<string>,
-  getPrompt: (rows: Row[], ctx: ExtensionContext, model: PlannerModel, focus: string) => PlanPrompt | undefined,
+  getPrompt: (projection: HistoryProjection, rows: Row[], ctx: ExtensionContext, model: PlannerModel, focus: string) => PlanPrompt | undefined,
 ): void {
   pi.registerCommand("reconstruct-ctx", {
     description: "Preview the current compaction hint without saving or sending it",
@@ -22,9 +22,10 @@ export function registerHintPreview(
         ctx.ui.notify("Select a model to preview its compaction hint.", "info");
         return;
       }
-      const rows = indexHistory(ctx.sessionManager.buildSessionProjection());
+      const projection = ctx.sessionManager.buildSessionProjection();
+      const rows = indexHistory(projection);
       protectHistory(rows, protectedMessages());
-      const prompt = getPrompt(rows, ctx, model, args.trim());
+      const prompt = getPrompt(projection, rows, ctx, model, args.trim());
       if (!prompt) {
         ctx.ui.notify(PLAN_WINDOW_ERROR, "warning");
         return;

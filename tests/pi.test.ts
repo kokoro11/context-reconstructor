@@ -318,7 +318,7 @@ test("independent planning honors Pi retries and provider options with its cache
 });
 
 test("reconstruct-ctx shows only indexed rows without sending them or adding session entries", async () => {
-  const { session, manager, faux, errors } = await fixture(false, undefined, {
+  const { session, manager, faux, errors, chat } = await fixture(false, undefined, {
     images: { autoResize: false },
     "context-reconstructor": { protectedMessages: ["USER"] },
   });
@@ -333,8 +333,8 @@ test("reconstruct-ctx shows only indexed rows without sending them or adding ses
     faux.setResponses([
       fauxAssistantMessage("Evidence for the planner.\nSecond line."),
       (context) => {
-        assert.ok(hintText(context).endsWith(`\n\nUser focus: "focus on evidence"\n\nCompaction Hint:\n${preview}`));
-        return plan("#2 start\n#2 keep");
+        assert.ok(hintText(context).endsWith(`\nCompaction Hint:\n${preview}`));
+        return plan("#2 start\n#2 truncate :Short evidence.");
       },
     ]);
     await session.prompt("initial request", {
@@ -350,6 +350,11 @@ test("reconstruct-ctx shows only indexed rows without sending them or adding ses
     assert.equal(faux.getPendingResponseCount(), 1);
     await session.prompt("/reconstruct focus on evidence");
     assert.equal(faux.getPendingResponseCount(), 0);
+    assert.match(chat.at(-1) ?? "", /Context reconstructed:/);
+    const entriesAfter = manager.getEntries().slice();
+    await session.prompt("/reconstruct-ctx");
+    assert.match(preview, /\n#2 ASSISTANT \[\d+ tok\] :Short evidence\.$/);
+    assert.deepEqual(manager.getEntries(), entriesAfter);
     assert.deepEqual(errors, []);
   } finally {
     session.dispose();
