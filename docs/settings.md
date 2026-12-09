@@ -44,6 +44,8 @@ Choose a threshold that leaves room for the planning instructions, index, and re
 
 `noMidRunTrigger` defaults to `true`. Automatic checks happen before the first model request for a newly submitted user prompt and after the assistant finishes its full run, including continuations.
 
+After an automatic reconstruction attempt, the extension will not retry with unchanged conversation history and the same model. It becomes eligible again when the conversation changes or you switch models.
+
 Set it to `false` to check before every model request, including tool follow-ups and retries. In this mode there is no separate end-of-run check.
 
 ## Planning and prompt caching

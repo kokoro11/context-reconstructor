@@ -36,10 +36,12 @@ For an interactive check, run `pi -e .`. In an existing conversation, exercise `
 ```text
 Pi branch + outgoing request
   → history.ts: index and replay existing edits
+  → edited-history.ts: retain the rendered active branch
   → planner.ts: request an Edit-Script
   → script.ts / plan.ts: validate and resolve edits
   → index.ts: append a branch-local record
-  → history.ts: render edited history for later requests
+  → token-size.ts: measure the accepted result
+  → history.ts / edited-history.ts: serve later requests
 ```
 
 The script format is documented in [Edit-Script](docs/edit-script.md), and user-facing options in [Settings](docs/settings.md). `AGENTS.md` routes changes to their source files and tests.

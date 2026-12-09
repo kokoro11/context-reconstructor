@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.1.0
+
+- Reuse the active branch's edited history and shared size calculations to reduce repeated work during requests, previews, planning, and retries.
+- Skip repeated automatic reconstruction attempts until the saved conversation or selected model changes.
+- Preserve valid JSON when numeric truncation shortens tool arguments and the JSON structure fits the requested budget.
+- Keep result-card and tree token comparisons fixed to the accepted reconstruction.
+- Show unknown context usage in Pi's footer after reconstruction until a later model reply reports a fresh count.
+
+## 1.0.1
+
+- Clarify the package description and README around Edit-Script compaction and prefix-cache reuse.
+
 ## 1.0.0
 
 Initial release.
