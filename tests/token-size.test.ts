@@ -4,9 +4,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { estimateTokens, SessionManager } from "@earendil-works/pi-coding-agent";
-import { RECORD_TYPE, type RecordData } from "../extensions/context-reconstructor/history.ts";
+import { RECORD_TYPE, sessionTokens, type RecordData } from "../extensions/context-reconstructor/history.ts";
 import { jsonLength, jsonPrefix } from "../extensions/context-reconstructor/json-shape.ts";
-import { sessionTokens } from "../extensions/context-reconstructor/session-size.ts";
 import { messageTokens } from "../extensions/context-reconstructor/token-size.ts";
 
 test("JSON measurements match native escaping and prefix boundaries", () => {

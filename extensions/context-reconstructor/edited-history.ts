@@ -3,8 +3,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { sessionEntryToContextMessages, type SessionEntry } from "@earendil-works/pi-coding-agent";
-import { indexHistory, readRecord, RECORD_TYPE, renderHistory, type HistoryProjection, type Row } from "./history.ts";
-import type { SessionTail } from "./session-size.ts";
+import { indexHistory, readRecord, RECORD_TYPE, renderHistory, type HistoryProjection, type Row, type SessionTail } from "./history.ts";
 
 type Snapshot = {
   head: string | undefined;

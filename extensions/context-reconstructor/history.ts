@@ -3,7 +3,9 @@
 import { isDeepStrictEqual } from "node:util";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage, TextContent } from "@earendil-works/pi-ai";
-import type { SessionProjection } from "@earendil-works/pi-coding-agent";
+import {
+  calculateContextTokens, sessionEntryToContextMessages, type ExtensionContext, type SessionEntry, type SessionProjection,
+} from "@earendil-works/pi-coding-agent";
 import { historyText, toolResultHistory } from "./history-markup.ts";
 import { jsonLength, jsonPrefix } from "./json-shape.ts";
 import { messageTokens } from "./token-size.ts";
@@ -93,6 +95,58 @@ function validateRecord(value: object): RecordData | undefined {
     return undefined;
   }
   return record as RecordData;
+}
+
+export type SessionTail = Pick<ExtensionContext["sessionManager"], "getLeafEntry" | "getEntry">;
+
+/** A model count, an edit checkpoint, or a native change that invalidates both. */
+function contextBaseline(entry: SessionEntry): number | RecordData | null | undefined {
+  if (entry.type === "message") {
+    const message = entry.message;
+    if (message.role === "assistant" && message.usage && message.stopReason !== "error" && message.stopReason !== "aborted") {
+      const tokens = calculateContextTokens(message.usage);
+      if (tokens > 0) return tokens;
+    }
+  } else if (entry.type === "custom" && entry.customType === RECORD_TYPE) {
+    return readRecord(entry.data);
+  } else if (entry.type === "compaction" || entry.type === "context_edit") {
+    return null;
+  }
+}
+
+export function awaitingContextUsage(manager: SessionTail): boolean {
+  for (let entry = manager.getLeafEntry(); entry; entry = entry.parentId ? manager.getEntry(entry.parentId) : undefined) {
+    const baseline = contextBaseline(entry);
+    if (baseline !== undefined) return baseline !== null && typeof baseline !== "number";
+  }
+  return false;
+}
+
+export function sessionTokens(
+  manager: SessionTail, messages: readonly AgentMessage[] | (() => readonly AgentMessage[]), edited: boolean,
+): number | null {
+  let trailing = 0;
+  for (let entry = manager.getLeafEntry(); entry; entry = entry.parentId ? manager.getEntry(entry.parentId) : undefined) {
+    const baseline = contextBaseline(entry);
+    if (typeof baseline === "number") return baseline + trailing;
+    if (baseline) return baseline.stats ? baseline.stats.tokensAfter + trailing : null;
+    if (baseline === null) {
+      if (entry.type === "compaction" || edited) return null;
+      // A native edit invalidates earlier usage. Use the new projection when no reconstruction needs replay.
+      const current = typeof messages === "function" ? messages() : messages;
+      let tokens = 0;
+      for (let i = 0; i < current.length; i++) {
+        tokens += messageTokens(current[i]);
+      }
+      return tokens;
+    }
+    if (entry.type !== "message" && entry.type !== "custom_message" && entry.type !== "branch_summary") continue;
+    const added = sessionEntryToContextMessages(entry);
+    for (let i = 0; i < added.length; i++) {
+      trailing += messageTokens(added[i]);
+    }
+  }
+  return trailing;
 }
 
 function summaryMessage(summary: string, timestamp: number): AgentMessage {

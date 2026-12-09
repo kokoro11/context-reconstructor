@@ -54,7 +54,7 @@ While Pi shows **Reconstructing context…**, you can keep typing and submit mes
 
 Result cards show edit and summary counts, estimated token savings, and the compression percentage. Expand a card with `Ctrl+O` (Pi's default) to inspect the planning instructions, edit plan, or rejected reply. The [Edit-Script reference](docs/edit-script.md) explains the edits, validation rules, and `CH` cache measurement.
 
-In Pi 1.8.0, the built-in footer shows the estimated context percentage right after reconstruction. The next model reply with usage updates it.
+After reconstruction, the built-in footer shows `?` for context usage until a model reply reports the new count.
 
 In Pi 1.8.0, `/tree` shows a `[reconstruct]` checkpoint with estimated token counts before and after each successful reconstruction. Select it to continue with those edits, or select an earlier point to resume from that history. On other Pi versions, look for `[custom: context-reconstructor]` in the tree's **All** filter.
 

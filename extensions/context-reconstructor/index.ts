@@ -12,7 +12,7 @@ import { createEditedHistory } from "./edited-history.ts";
 import { registerEditorProgress } from "./editor-progress.ts";
 import { registerFooterContext } from "./footer-context.ts";
 import {
-  indexHistory, matchesHistory, protectHistory, readRecord, RECORD_TYPE, renderHistory,
+  indexHistory, matchesHistory, protectHistory, readRecord, RECORD_TYPE, renderHistory, sessionTokens,
   type Edit, type HistoryProjection, type Row,
 } from "./history.ts";
 import { createNativeRequest } from "./native-request.ts";
@@ -22,7 +22,6 @@ import { registerHintPreview } from "./preview.ts";
 import { startReconstruction } from "./progress.ts";
 import { providerMessages, type PlannerModel } from "./request-context.ts";
 import type { PlanRejection } from "./script.ts";
-import { sessionTokens } from "./session-size.ts";
 import { DEFAULT_SETTINGS, readSettings, threshold } from "./settings.ts";
 import { messageTokens } from "./token-size.ts";
 import { NOTICE_TYPE, registerTranscript, replyDetail, requestDetail, type CardDetail, type ReconstructionOutcome } from "./transcript.ts";
