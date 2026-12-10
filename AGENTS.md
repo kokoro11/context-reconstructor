@@ -2,6 +2,8 @@
 
 This Pi extension applies a branch-local edit log to outgoing model requests. `index.ts` owns the lifecycle; `planner.ts` requests a script; `script.ts` and `plan.ts` validate and resolve it; `history.ts` replays saved edits; `edited-history.ts` retains the rendered active branch. The session transcript remains append-only.
 
+**Compatibility:** Never gate runtime features on hard-coded Pi or dependency versions, including exact matches, ranges, and allowlists. Use public interfaces where available, detect the capabilities optional integrations need, and verify their behavior with the [Pi upgrade checks](DEV.md#pi-upgrades). Keep exact development pins for reproducible tests.
+
 Source filenames below are relative to `extensions/context-reconstructor/`.
 
 - **Lifecycle, persistence, token accounting, or Pi upgrades:** Read [DEV.md](DEV.md), `index.ts`, `history.ts`, `edited-history.ts`, `token-size.ts`, and `footer-context.ts`; verify with `tests/pi.test.ts`, `tests/edited-history.test.ts`, `tests/token-size.test.ts`, and `tests/footer.test.ts`. Upgrade checks cover private Pi integration points as well as public events.

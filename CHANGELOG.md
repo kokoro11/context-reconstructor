@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.1
 
 - Restore reconstruction checkpoints, editor progress, and Escape cancellation on Pi 1.9.
 

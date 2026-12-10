@@ -4,7 +4,7 @@ An [Edit-Script](docs/edit-script.md)-based context compaction mechanism for [Pi
 
 Context Reconstructor asks your current model what to keep, shorten, drop, or summarize, then applies those edits to future model requests. Edits stay with their conversation branch and survive session restarts.
 
-Requires Pi 1.8 or later. Tested with Pi 1.8.0 and 1.9.0.
+Requires Pi 1.8 or later.
 
 ## Usage
 
