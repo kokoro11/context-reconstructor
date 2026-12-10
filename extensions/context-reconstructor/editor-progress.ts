@@ -1,6 +1,6 @@
-/** Put reconstruction in the same editor border as Pi 1.8.0's compaction. */
+/** Put reconstruction in the same editor border as Pi's compaction. */
 
-import { InteractiveMode, VERSION, type ExtensionAPI, type ExtensionUIContext, type Theme } from "@earendil-works/pi-coding-agent";
+import { InteractiveMode, type ExtensionAPI, type ExtensionUIContext, type Theme } from "@earendil-works/pi-coding-agent";
 import { Loader, truncateToWidth, type TUI } from "@earendil-works/pi-tui";
 
 const KIND = "context-reconstructor";
@@ -33,7 +33,9 @@ interface InteractiveHost {
   showWorkingStatusIndicator(): void;
 }
 
-const hostPrototype = InteractiveMode.prototype as unknown as InteractiveHost;
+const hostPrototype = InteractiveMode.prototype as unknown as Partial<Pick<
+  InteractiveHost, "createExtensionUIContext" | "showStatusIndicator" | "clearStatusIndicator" | "showWorkingStatusIndicator"
+>>;
 const hosts = new WeakMap<ExtensionUIContext["setWorkingMessage"], InteractiveHost>();
 let pendingBindings = 0;
 let originalContext: InteractiveHost["createExtensionUIContext"];
@@ -47,11 +49,18 @@ function captureHost(this: InteractiveHost): ExtensionUIContext {
 
 export function registerEditorProgress(pi: ExtensionAPI): void {
   // The public working-message API only shows a spinner during agent runs.
-  if (VERSION !== "1.8.0") return;
-  if (pendingBindings++ === 0) {
-    originalContext = hostPrototype.createExtensionUIContext;
+  if (pendingBindings === 0) {
+    const createContext = hostPrototype.createExtensionUIContext;
+    if (typeof createContext !== "function" ||
+        typeof hostPrototype.showStatusIndicator !== "function" ||
+        typeof hostPrototype.clearStatusIndicator !== "function" ||
+        typeof hostPrototype.showWorkingStatusIndicator !== "function") {
+      return;
+    }
+    originalContext = createContext;
     hostPrototype.createExtensionUIContext = captureHost;
   }
+  pendingBindings++;
   const unsubscribe = pi.on("session_start", () => {
     unsubscribe();
     if (--pendingBindings === 0 && hostPrototype.createExtensionUIContext === captureHost) {

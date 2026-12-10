@@ -54,7 +54,7 @@ The entry point replaces native compaction by cancelling `session_before_compact
 
 With `noMidRunTrigger` enabled, `before_agent_start` arms the first request for a new user prompt. Tool follow-ups and retries still replay edits. Before checking tokens, the extension compares recent saved entries to the last automatic attempt; an unchanged conversation and model skip another plan without projecting the branch. `agent_end` reads saved usage and subscribes to `agent_before_settle` only when the threshold is exceeded. Pi builds full branch previews for that event, so short replies skip the previews. The one-shot handler validates the settled history after Pi drains continuations; it does not request a new agent turn. A new low-level run gets its own check, and `agent_settled` releases any unused subscription.
 
-`editor-progress.ts` uses Pi 1.8.0's compaction status slot in the editor border. It captures the TUI when Pi binds the extension context so the spinner can also run outside streaming. Re-test this slot when updating Pi. `progress.ts` handles Escape for reconstruction alone and sends a progress widget to RPC clients. Automatic reconstruction uses Pi's normal message queue. The terminal prompt loop already waits for `/reconstruct`; concurrent SDK and RPC prompts wait at `input`, then resume through Pi unchanged. Manual reconstruction guards session and branch changes so pending input stays in its original conversation. Shutdown clears the loader and releases held input without sending it.
+`editor-progress.ts` uses Pi's compaction status slot in the editor border when the private UI and status methods are available. It captures the TUI when Pi binds the extension context so the spinner can also run outside streaming. `progress.ts` handles Escape for reconstruction alone and sends a progress widget to RPC clients. Automatic reconstruction uses Pi's normal message queue. The terminal prompt loop already waits for `/reconstruct`; concurrent SDK and RPC prompts wait at `input`, then resume through Pi unchanged. Manual reconstruction guards session and branch changes so pending input stays in its original conversation. Shutdown clears the loader and releases held input without sending it.
 
 `transcript.ts` displays the planning guide, hint, retries, and edit outcomes in expandable cards. The request card shows a count rather than storing a second copy of the conversation. Only resolved edits are replayed. Notice entries are skipped when checking whether the history changed during planning, and Pi keeps them out of model requests.
 
@@ -82,7 +82,7 @@ With `prefixMode` enabled, `native-request.ts` observes the Pi SDK's final trans
 
 ## Tree checkpoints
 
-`tree.ts` adapts the tree display in Pi 1.8.0. While the native selector opens, it gives valid edit records visible rows in the tree snapshot and keeps their IDs, positions, and labels. Pi handles selection by looking up the original record by ID. There are no extra entries to save or replay.
+`tree.ts` adapts the tree display when Pi provides `showTreeSelector`. While the native selector opens, it gives valid edit records visible rows in the tree snapshot and keeps their IDs, positions, and labels. Pi handles selection by looking up the original record by ID. There are no extra entries to save or replay.
 
 Re-test the display when updating Pi: the adapter relies on the private `showTreeSelector` method reading a fresh `getTree()` snapshot synchronously. Pi owns branch navigation and summarization. The extension restores request-time edits from the selected path at `session_tree`.
 
@@ -101,4 +101,4 @@ Before changing the tested version, run the full suite and inspect these integra
 | `AgentSession.getContextUsage()` | The built-in footer shows `?` after reconstruction, then resumes native usage after the next valid reply. |
 | `InteractiveMode.showTreeSelector` | Checkpoints select the original records without changing native branch summaries. |
 
-The tree display adapter is enabled only for Pi 1.8.0. Update its version check only after verifying the selector's behavior on the new version.
+Check these behaviors with each Pi upgrade. The terminal adapters check for the methods they use; the integration tests check how those methods behave.

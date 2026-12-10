@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Restore reconstruction checkpoints, editor progress, and Escape cancellation on Pi 1.9.
+
 ## 1.1.0
 
 - Reuse the active branch's edited history and shared size calculations to reduce repeated work during requests, previews, planning, and retries.

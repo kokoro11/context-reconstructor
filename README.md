@@ -4,7 +4,7 @@ An [Edit-Script](docs/edit-script.md)-based context compaction mechanism for [Pi
 
 Context Reconstructor asks your current model what to keep, shorten, drop, or summarize, then applies those edits to future model requests. Edits stay with their conversation branch and survive session restarts.
 
-Requires Pi 1.8; tested with Pi 1.8.0.
+Requires Pi 1.8 or later. Tested with Pi 1.8.0 and 1.9.0.
 
 ## Usage
 
@@ -56,7 +56,7 @@ Result cards show edit and summary counts, estimated token savings, and the comp
 
 After reconstruction, the built-in footer shows `?` for context usage until a model reply reports the new count.
 
-In Pi 1.8.0, `/tree` shows a `[reconstruct]` checkpoint with estimated token counts before and after each successful reconstruction. Select it to continue with those edits, or select an earlier point to resume from that history. On other Pi versions, look for `[custom: context-reconstructor]` in the tree's **All** filter.
+`/tree` shows a `[reconstruct]` checkpoint with estimated token counts before and after each successful reconstruction. Select it to continue with those edits, or select an earlier point to resume from that history. If the checkpoint is missing, look for `[custom: context-reconstructor]` in the tree's **All** filter.
 
 ## Configuration
 

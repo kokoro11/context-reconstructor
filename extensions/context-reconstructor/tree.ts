@@ -1,7 +1,7 @@
-/** Show existing edit records as checkpoints in Pi 1.8.0's native tree. */
+/** Show existing edit records as checkpoints in Pi's native tree. */
 
 import {
-  InteractiveMode, VERSION, type ExtensionAPI, type ExtensionContext, type SessionTreeNode,
+  InteractiveMode, type ExtensionAPI, type ExtensionContext, type SessionTreeNode,
 } from "@earendil-works/pi-coding-agent";
 import { readRecord, RECORD_TYPE } from "./history.ts";
 
@@ -74,8 +74,6 @@ function showCheckpointsFor(manager: ReadonlySessionManager): (() => void) | und
 }
 
 export function registerTreeCheckpoints(pi: ExtensionAPI): void {
-  // Other versions retain Pi's own All-filter view of custom records.
-  if (VERSION !== "1.8.0") return;
   let release: (() => void) | undefined;
   pi.on("session_start", (_event, ctx) => {
     if (ctx.mode === "tui") release = showCheckpointsFor(ctx.sessionManager);
