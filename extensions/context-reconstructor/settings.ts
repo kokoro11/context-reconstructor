@@ -21,6 +21,8 @@ export const DEFAULT_SETTINGS: ReconstructorSettings = {
   protectedMessages: new Set(),
 };
 
+const PROTECTED_MESSAGE_SELECTORS = ["USER", "ASSISTANT", "ASSISTANT:mid", "ASSISTANT:end", "THINK", "TOOL", "SUMMARY"];
+
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -44,14 +46,15 @@ function parseProtectedMessages(input: unknown, warn: (message: string) => void)
   const messages = new Set<string>();
   let invalid = false;
   for (const value of input) {
-    if (value === "USER" || value === "ASSISTANT" || value === "SUMMARY" ||
-        (typeof value === "string" && /^TOOL:\S+$/.test(value))) {
+    if (typeof value === "string" && (PROTECTED_MESSAGE_SELECTORS.includes(value) || /^TOOL:\S+$/.test(value))) {
       messages.add(value);
     } else {
       invalid = true;
     }
   }
-  if (invalid) warn("Ignored invalid entries in context-reconstructor.protectedMessages. Use USER, ASSISTANT, SUMMARY, or TOOL:<name>.");
+  if (invalid) {
+    warn(`Ignored invalid entries in context-reconstructor.protectedMessages. Use ${PROTECTED_MESSAGE_SELECTORS.join(", ")}, or TOOL:<name>.`);
+  }
   return messages;
 }
 

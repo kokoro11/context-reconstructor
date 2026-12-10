@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Protect intermediate or completed assistant text, all tool calls and results, or all thinking entries in reconstruction settings.
+
 ## 1.1.1
 
 - Restore reconstruction checkpoints, editor progress, and Escape cancellation on Pi 1.9.

@@ -282,11 +282,19 @@ export function indexHistory(projection: HistoryProjection, request?: readonly A
 
 export function protectHistory(rows: readonly Row[], selectors: ReadonlySet<string>): void {
   if (!selectors.size) return;
+  const allTools = selectors.has("TOOL");
   for (const row of rows) {
     if (row.protected) continue;
-    const tool = row.role === "TOOLCALL" && row.block?.type === "toolCall" ? row.block.name
-      : row.role === "TOOLRESULT" && row.message.role === "toolResult" ? row.message.toolName : undefined;
-    row.protected = tool === undefined ? selectors.has(row.role) : selectors.has(`TOOL:${tool}`);
+    const { role, message, block } = row;
+    if (selectors.has(role)) {
+      row.protected = true;
+    } else if (role === "ASSISTANT" && message.role === "assistant") {
+      row.protected = selectors.has(message.stopReason === "stop" ? "ASSISTANT:end" : "ASSISTANT:mid");
+    } else if (role === "TOOLCALL" && block?.type === "toolCall") {
+      row.protected = allTools || selectors.has(`TOOL:${block.name}`);
+    } else if (role === "TOOLRESULT" && message.role === "toolResult") {
+      row.protected = allTools || selectors.has(`TOOL:${message.toolName}`);
+    }
   }
 }
 

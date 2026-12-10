@@ -11,7 +11,7 @@ Add a `context-reconstructor` object to your Pi `settings.json` or the project's
     "noMidRunTrigger": true,
     "prefixMode": true,
     "summaryGuide": "Record open decisions and the next concrete step.",
-    "protectedMessages": ["USER", "ASSISTANT", "SUMMARY", "TOOL:read"]
+    "protectedMessages": ["USER", "ASSISTANT:end", "SUMMARY", "TOOL:read"]
   }
 }
 ```
@@ -69,16 +69,20 @@ For a one-time focus, pass text to `/reconstruct` instead of changing settings.
 
 ## Protected messages
 
-`protectedMessages` defaults to `[]`. Matching entries are marked `[protected]` in the edit index.
+`protectedMessages` defaults to `[]`. You can combine selectors. Matching entries are marked `[protected]` in the edit index, including the `/reconstruct-ctx` preview.
 
 | Selector | Protects |
 | --- | --- |
 | `USER` | User messages |
-| `ASSISTANT` | Assistant text |
+| `ASSISTANT` | All assistant text |
+| `ASSISTANT:mid` | Assistant text from replies that did not finish normally, such as tool calls or replies cut short |
+| `ASSISTANT:end` | Assistant text from replies that finished normally |
+| `THINK` | All thinking entries |
 | `SUMMARY` | Existing summaries |
+| `TOOL` | All tool calls and results |
 | `TOOL:<name>` | Both calls and results for an exact, case-sensitive tool name |
 
-`ASSISTANT` covers text rather than thinking blocks or tool calls. Pi's system entries are always protected.
+The assistant selectors use Pi's recorded stop reason for each reply: `stop` counts as `end`, and all other reasons count as `mid`. Use `THINK` or `TOOL` to protect thinking or tool entries from the same reply. Pi's system entries are always protected.
 
 Protection prevents edits to the selected entries. A range can still edit unprotected entries around them. A drop or truncation aimed entirely at protected entries rejects the draft.
 

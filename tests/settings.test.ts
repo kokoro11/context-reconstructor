@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { contentText, getCurrentSystemMessage, getSystemMessageText, type TranscriptContext } from "@earendil-works/pi-ai";
-import { fauxAssistantMessage, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { RECORD_TYPE } from "../extensions/context-reconstructor/history.ts";
 import { answerText, fixture, LONG_ANSWER, userText } from "./fixture.ts";
@@ -227,3 +227,57 @@ test("manual reconstruction protects configured roles and both entries for the n
     session.dispose();
   }
 });
+
+for (const { selectors, protectedRows, keptText, keptTools } of [
+  {
+    selectors: ["ASSISTANT:mid", "THINK", "TOOL"],
+    protectedRows: ["#2 THINK", "#3 ASSISTANT", "#4 TOOLCALL", "#5 TOOLCALL", "#6 TOOLRESULT", "#7 TOOLRESULT", "#10 ASSISTANT"],
+    keptText: "Checking.\nCut off.",
+    keptTools: ["lookup", "lookup_other"],
+  },
+  {
+    selectors: ["ASSISTANT:end"],
+    protectedRows: ["#8 ASSISTANT"],
+    keptText: "Done.",
+    keptTools: [],
+  },
+]) {
+  test(`${selectors.join(", ")} protect only their matching entries in preview and reconstruction`, async () => {
+    const { session, faux, errors } = await fixture(false, undefined, {
+      "context-reconstructor": { protectedMessages: selectors },
+    });
+    try {
+      let preview = "";
+      let planning = "";
+      let outgoing!: TranscriptContext;
+      session.extensionRunner.getUIContext().notify = (message) => { preview = message; };
+      faux.setResponses([
+        fauxAssistantMessage([
+          fauxThinking("Reasoning."), fauxText("Checking."),
+          fauxToolCall("lookup", {}, { id: "lookup" }), fauxToolCall("lookup_other", {}, { id: "other" }),
+        ], { stopReason: "toolUse" }),
+        fauxAssistantMessage("Done."),
+        fauxAssistantMessage("Cut off.", { stopReason: "length" }),
+        (context) => {
+          planning = userText(context);
+          return fauxAssistantMessage("#2 start\ndrop_all_think 0\n#3~10 drop");
+        },
+        (context) => { outgoing = context; return fauxAssistantMessage("Continuing."); },
+      ]);
+      await session.prompt("Check both tools.");
+      await session.prompt("Elaborate.");
+      await session.prompt("/reconstruct-ctx");
+      assert.deepEqual(preview.match(/^#\d+ [A-Z]+(?= \[protected\])/gm), protectedRows);
+      await session.prompt("/reconstruct");
+      assert.ok(planning.endsWith(`\nCompaction Hint:\n${preview}`));
+      await session.prompt("Continue.");
+      assert.equal(answerText(outgoing), keptText);
+      assert.deepEqual(outgoing.messages.flatMap((message) => message.role === "toolResult" ? [message.toolName] : []), keptTools);
+      assert.equal(outgoing.messages.some((message) => message.role === "assistant" &&
+        message.content.some((block) => block.type === "thinking")), selectors.includes("THINK"));
+      assert.deepEqual(errors, []);
+    } finally {
+      session.dispose();
+    }
+  });
+}
