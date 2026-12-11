@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.1
+
+- Avoid rebuilding conversation history when another extension makes the same message changes across model requests.
+
 ## 1.2.0
 
 - Use `ASSISTANT:mid` or `ASSISTANT:end` to protect unfinished or completed assistant text separately.
