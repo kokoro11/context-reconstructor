@@ -33,7 +33,7 @@ type ReconstructionOptions = {
   tokensBefore: number | null;
   manual?: boolean;
   instructions?: string;
-  requestRows?: boolean;
+  request?: AgentMessage[];
 };
 const HISTORY_SHAPE_ERROR = "The request has a different number or type of history entries from the saved conversation.";
 
@@ -190,7 +190,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
 
   async function reconstruct(
     projection: HistoryProjection, rows: Row[], ctx: ExtensionContext,
-    { tokensBefore, manual = false, instructions = "", requestRows = false }: ReconstructionOptions,
+    { tokensBefore, manual = false, instructions = "", request }: ReconstructionOptions,
   ): Promise<Reconstruction> {
     if (active) return { status: "unchanged" };
     if (!ctx.model) return { status: "failed", reason: "Select a model before reconstructing." };
@@ -203,6 +203,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     const { controller } = run;
     const signal = ctx.signal ? AbortSignal.any([ctx.signal, controller.signal]) : controller.signal;
     try {
+      const requestRows = request !== undefined;
       const { history, source, requestSettings, buildPrompt } = planning(projection, rows, ctx, model, instructions, requestRows);
       const before = requestRows || tokensBefore === null ? estimateEditedTokens(history, rows) : tokensBefore;
       let previous: PreviousAttempt | undefined;
@@ -244,8 +245,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
                 // Match the timestamp used when this tail summary is replayed from the saved record.
                 messages[messages.length - 1].timestamp = Date.parse(checkpoint.timestamp);
               }
-              // Never reuse a provider request's temporary payload as the saved branch view.
-              if (!requestRows) editedHistory.remember(projection, messages, checkpoint.id, !!record.summary);
+              editedHistory.remember(projection, messages, { tip: checkpoint.id, newTailSummary: !!record.summary, request });
               hasEdits = true;
               return { status: "applied", messages };
             }
@@ -362,12 +362,16 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
       return;
     }
     if (plan) {
-      const result = await reconstruct(projection, rows, ctx, { tokensBefore, requestRows: request !== undefined });
+      const result = await reconstruct(projection, rows, ctx, { tokensBefore, request });
       if (result.status === "applied") return request ? result.messages : editedHistory.request(from);
       reportOutcome(result);
     }
     if (replay) {
-      if (request) return renderHistory(rows);
+      if (request) {
+        const messages = renderHistory(rows);
+        editedHistory.remember(projection, messages, { request });
+        return messages;
+      }
       editedHistory.read(projection, rows);
       return editedHistory.request(from);
     }

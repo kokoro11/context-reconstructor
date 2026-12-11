@@ -17,7 +17,7 @@ test("a saved reconstruction is reused for previews and extended with new messag
   const rendered = renderHistory(indexHistory(original), { changes: new Map([[key, edit]]) });
   const entryId = session.appendCustomEntry(RECORD_TYPE, { version: 1, edits: [[key, edit]] } satisfies RecordData);
   const cache = createEditedHistory();
-  cache.remember(original, rendered, entryId);
+  cache.remember(original, rendered, { tip: entryId });
   assert.equal(cache.read(session.buildSessionProjection()), rendered);
 
   const followUp = { role: "user", content: "Continue", timestamp: 2 } as const;
@@ -29,7 +29,7 @@ test("a saved reconstruction is reused for previews and extended with new messag
   assert.equal(cache.request(incoming)[2], incoming[2]);
 });
 
-test("a rewritten request misses the cache without changing the saved view", () => {
+test("a rewritten request replaces the cache without changing the saved view", () => {
   const session = SessionManager.inMemory(process.cwd());
   session.appendMessage({ role: "user", content: "Question", timestamp: 1 });
   session.appendCustomEntry(RECORD_TYPE, { version: 1, edits: [], summary: "Carry this fact." } satisfies RecordData);
@@ -37,8 +37,21 @@ test("a rewritten request misses the cache without changing the saved view", () 
   const cache = createEditedHistory();
   cache.read(projection);
 
-  const changed = [{ role: "user", content: "Different question", timestamp: 1 }] as const;
+  const changed = [{ role: "user" as const, content: "Different question", timestamp: 1 }];
   assert.equal(cache.canReuseRequest(session, changed), false);
+  const rendered = renderHistory(indexHistory(projection, changed)!);
+  cache.remember(projection, rendered, { request: changed });
+
+  const sameRequest = structuredClone(changed);
+  changed[0].content = "A later handler changed the request";
+  assert.equal(cache.canReuseRequest(session, sameRequest), true);
+  assert.equal(cache.request(sameRequest)[0], sameRequest[0]);
+  assert.equal(cache.canReuseRequest(session, projection.messages), false);
+
+  const saved = cache.read(projection);
+  const question = saved[0];
+  assert.ok(question.role === "user");
+  assert.equal(question.content, "Question");
   assert.equal(cache.canReuseRequest(session, projection.messages), true);
 });
 

@@ -59,6 +59,17 @@ for (const mode of ["before request", "after reply", "manual"] as const) {
       assert.equal(answerText(outgoing), "Brief evidence.\nRequest sibling.");
       assert.equal(userText(outgoing), "Request question.\nContinue.");
       assert.ok(manager.getBranch().some((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE));
+
+      const request = manager.buildSessionProjection().messages;
+      const buildProjection = manager.buildSessionProjection;
+      try {
+        manager.buildSessionProjection = () => assert.fail("The rewritten request and its new tail should hit the cache");
+        const repeated = await session.extensionRunner.emitContext(request);
+        const edited = repeated.find((message) => message.role === "assistant");
+        assert.deepEqual(edited?.content, [fauxText("Brief evidence."), fauxText("Request sibling.")]);
+      } finally {
+        manager.buildSessionProjection = buildProjection;
+      }
       assert.deepEqual(errors, []);
     } finally {
       session.dispose();

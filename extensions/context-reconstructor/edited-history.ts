@@ -1,4 +1,4 @@
-/** Reuse the current branch's rendered history until the saved prefix changes. */
+/** Cache the current branch's rendered history for a saved or request-specific prefix. */
 
 import { isDeepStrictEqual } from "node:util";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
@@ -11,7 +11,14 @@ type Snapshot = {
   raw: AgentMessage[];
   messages: AgentMessage[];
   positions: WeakMap<AgentMessage, number>;
+  requestOnly: boolean;
   deferredSummary: boolean;
+};
+
+type SnapshotOptions = {
+  tip?: string;
+  newTailSummary?: boolean;
+  request?: AgentMessage[];
 };
 
 function revisesPrefix(entry: SessionEntry): boolean {
@@ -19,7 +26,8 @@ function revisesPrefix(entry: SessionEntry): boolean {
     (entry.type === "custom" && entry.customType === RECORD_TYPE);
 }
 
-function hasDeferredSummary({ entries }: HistoryProjection, hasSummary: boolean): boolean {
+function hasDeferredSummary({ entries }: HistoryProjection, raw: readonly AgentMessage[], hasSummary: boolean): boolean {
+  let position = raw.length;
   let results: Set<string> | undefined;
   // Only the last unfinished exchange can defer a summary past the end of this snapshot.
   for (let i = entries.length - 1; i >= 0; i--) {
@@ -28,7 +36,7 @@ function hasDeferredSummary({ entries }: HistoryProjection, hasSummary: boolean)
       hasSummary = !!readRecord(sourceEntry.data)?.summary;
     }
     for (let j = messages.length - 1; j >= 0; j--) {
-      const message = messages[j];
+      const message = raw[--position];
       if (message.role === "system" || (message.role === "bashExecution" && message.excludeFromContext)) continue;
       if (message.role === "toolResult") {
         (results ??= new Set()).add(message.toolCallId);
@@ -124,16 +132,22 @@ export function createEditedHistory() {
   function remember(
     projection: HistoryProjection,
     messages: AgentMessage[],
-    tip = projection.entries.at(-1)?.sourceEntry.id,
-    newTailSummary = false,
+    { tip = projection.entries.at(-1)?.sourceEntry.id, newTailSummary = false, request }: SnapshotOptions = {},
   ) {
+    let raw: AgentMessage[];
+    if (request) {
+      // Later request handlers can mutate either view. Preserve their shared message references in the copy.
+      ({ raw, messages } = structuredClone({ raw: request, messages }));
+    } else {
+      raw = projection.messages.slice();
+    }
     const positions = new WeakMap<AgentMessage, number>();
-    for (let i = 0; i < projection.messages.length; i++) {
-      positions.set(projection.messages[i], i);
+    for (let i = 0; i < raw.length; i++) {
+      positions.set(raw[i], i);
     }
     snapshot = {
-      head: projection.entries[0]?.sourceEntry.id, tip, raw: projection.messages.slice(), messages, positions,
-      deferredSummary: hasDeferredSummary(projection, newTailSummary),
+      head: projection.entries[0]?.sourceEntry.id, tip, raw, messages, positions, requestOnly: request !== undefined,
+      deferredSummary: hasDeferredSummary(projection, raw, newTailSummary),
     };
     return messages;
   }
@@ -144,7 +158,7 @@ export function createEditedHistory() {
     },
     remember,
     read(projection: HistoryProjection, rows?: readonly Row[]) {
-      if (snapshot && extendsSnapshot(snapshot, projection)) return snapshot.messages;
+      if (snapshot && !snapshot.requestOnly && extendsSnapshot(snapshot, projection)) return snapshot.messages;
       return remember(projection, renderHistory(rows ?? indexHistory(projection)));
     },
     canReuseRequest(manager: SessionTail, messages: readonly AgentMessage[]) {
