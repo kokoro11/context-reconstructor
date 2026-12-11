@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Reuse edited messages and summaries without copying them for each model request.
+- Reuse the edited conversation directly across model requests.
 
 ## 1.2.1
 

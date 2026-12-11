@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { contentText, getCurrentTools, type SimpleStreamOptions, type TranscriptContext } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { RECORD_TYPE } from "../extensions/context-reconstructor/history.ts";
-import { fixture } from "./fixture.ts";
+import { answerText, fixture, LONG_ANSWER, userText } from "./fixture.ts";
 
 function finalText(context: TranscriptContext): string {
   const message = context.messages.at(-1);
@@ -96,6 +96,34 @@ test("a reused prefix drops images when image reading is turned off", async () =
       { ...attachment, content: [fauxText("Inspect the attachment."), fauxText("Image reading is disabled.")] },
     ]);
     assert.equal(planning.messages.at(-2)?.role, "assistant");
+    assert.deepEqual(errors, []);
+  } finally {
+    session.dispose();
+  }
+});
+
+test("planning includes messages appended to the cache after the last provider request", async () => {
+  const { session, manager, faux, errors } = await fixture(false);
+  try {
+    let planning!: TranscriptContext;
+    faux.setResponses([
+      fauxAssistantMessage(LONG_ANSWER),
+      fauxAssistantMessage("#2 start\n#2 truncate :Short evidence."),
+      fauxAssistantMessage("Reply after the last request."),
+      (context) => {
+        planning = context;
+        return fauxAssistantMessage("#1 start\n#1 keep");
+      },
+    ]);
+    await session.prompt("Initial request.");
+    await session.prompt("/reconstruct");
+    await session.prompt("Continue.");
+    manager.appendMessage({ role: "user", content: "Not sent yet.", timestamp: Date.now() });
+    await session.extensionRunner.emitContext(manager.buildSessionProjection().messages);
+
+    await session.prompt("/reconstruct");
+    assert.equal(answerText(planning), "Short evidence.\nReply after the last request.");
+    assert.match(userText(planning), /^Initial request\.\nContinue\.\nNot sent yet\.\n/);
     assert.deepEqual(errors, []);
   } finally {
     session.dispose();

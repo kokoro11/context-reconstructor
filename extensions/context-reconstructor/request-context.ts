@@ -42,10 +42,11 @@ function excluded(message: AgentMessage): boolean {
 
 /** Find where new provider-visible history starts, without converting the shared prefix. */
 export function providerPrefixEnd(
-  previous: readonly AgentMessage[], current: readonly AgentMessage[], blockImages: boolean,
+  previous: readonly AgentMessage[], current: readonly AgentMessage[], blockImages: boolean, previousCount: number,
 ): number {
+  if (previous.length < previousCount) return -1;
   let end = 0;
-  for (let i = 0; i < previous.length; i++) {
+  for (let i = 0; i < previousCount; i++) {
     const prior = previous[i];
     if (excluded(prior)) continue;
     while (end < current.length && excluded(current[end])) end++;

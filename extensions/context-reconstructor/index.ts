@@ -28,7 +28,7 @@ import { messageTokens } from "./token-size.ts";
 import { NOTICE_TYPE, registerTranscript, replyDetail, requestDetail, type CardDetail, type ReconstructionOutcome } from "./transcript.ts";
 import { registerTreeCheckpoints } from "./tree.ts";
 
-type Reconstruction = { status: "applied"; messages: AgentMessage[] } | { status: "unchanged" } | ReconstructionOutcome;
+type Reconstruction = { status: "applied" } | { status: "unchanged" } | ReconstructionOutcome;
 type ReconstructionOptions = {
   tokensBefore: number | null;
   manual?: boolean;
@@ -247,7 +247,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
               }
               editedHistory.remember(projection, messages, { tip: checkpoint.id, newTailSummary: !!record.summary, request });
               hasEdits = true;
-              return { status: "applied", messages };
+              return { status: "applied" };
             }
             rejection = { reason: "The edit plan would not reduce the context size.", retry: true };
           } else {
@@ -363,15 +363,11 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     }
     if (plan) {
       const result = await reconstruct(projection, rows, ctx, { tokensBefore, request });
-      if (result.status === "applied") return request ? result.messages : editedHistory.request(from);
+      if (result.status === "applied") return editedHistory.request(from);
       reportOutcome(result);
     }
     if (replay) {
-      if (request) {
-        const messages = renderHistory(rows);
-        editedHistory.remember(projection, messages, { request });
-        return messages;
-      }
+      if (request) return editedHistory.remember(projection, renderHistory(rows), { request });
       editedHistory.read(projection, rows);
       return editedHistory.request(from);
     }

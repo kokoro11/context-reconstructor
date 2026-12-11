@@ -52,6 +52,7 @@ type Expected = {
 type Snapshot = Expected & {
   model: PlannerModel;
   actual: Message[];
+  messageCount: number;
   options: ModelsSimpleStreamOptions;
   cache?: CacheMessages;
 };
@@ -65,7 +66,10 @@ export function createNativeRequest(pi: ExtensionAPI) {
     start(ctx: ExtensionContext) {
       stop = watchRuntime(ctx, (model, context, options) => {
         if (!expected) return options;
-        const snapshot: Snapshot = { ...expected, model, actual: normalizeContext(context).messages, options, cache: undefined };
+        // The outgoing cache can grow after this request; retain the length that was actually sent.
+        const snapshot: Snapshot = {
+          ...expected, model, actual: normalizeContext(context).messages, messageCount: expected.messages.length, options, cache: undefined,
+        };
         expected = undefined;
         last = snapshot;
         if (!supportsExplicitBoundary(model.api)) return options;
@@ -90,7 +94,7 @@ export function createNativeRequest(pi: ExtensionAPI) {
     forPlanning(ctx: ExtensionContext, model: PlannerModel, history: AgentMessage[], blockImages: boolean) {
       const snapshot = last?.selected === model && last.thinkingLevel === ctx.thinkingLevel ? last : undefined;
       if (snapshot) {
-        const end = providerPrefixEnd(snapshot.messages, history, blockImages);
+        const end = providerPrefixEnd(snapshot.messages, history, blockImages, snapshot.messageCount);
         if (end >= 0) {
           return {
             model: snapshot.model,

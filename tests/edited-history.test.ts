@@ -26,7 +26,9 @@ test("a saved reconstruction is reused for previews and extended with new messag
   assert.equal(cache.canReuseRequest(session, incoming), true);
   assert.equal(rendered.length, 3);
   assert.equal(rendered[2], followUp);
-  assert.equal(cache.request(incoming)[2], incoming[2]);
+  const outgoing = cache.request(incoming);
+  assert.equal(outgoing, rendered);
+  assert.equal(outgoing[2], incoming[2]);
 });
 
 test("a rewritten request replaces the cache without changing the saved view", () => {
@@ -45,7 +47,7 @@ test("a rewritten request replaces the cache without changing the saved view", (
   const sameRequest = structuredClone(changed);
   changed[0].content = "A later handler changed the request";
   assert.equal(cache.canReuseRequest(session, sameRequest), true);
-  assert.equal(cache.request(sameRequest)[0], sameRequest[0]);
+  assert.equal(cache.request(sameRequest), rendered);
   assert.equal(cache.canReuseRequest(session, projection.messages), false);
 
   const saved = cache.read(projection);
@@ -55,7 +57,7 @@ test("a rewritten request replaces the cache without changing the saved view", (
   assert.equal(cache.canReuseRequest(session, projection.messages), true);
 });
 
-test("outgoing requests reuse cached edits and summaries directly", () => {
+test("outgoing requests reuse the cached list for unchanged messages, edits, and summaries", () => {
   const session = SessionManager.inMemory(process.cwd());
   session.appendMessage({ role: "user", content: "Question", timestamp: 1 });
   const reply = session.appendMessage(fauxAssistantMessage("Original answer"));
@@ -68,9 +70,25 @@ test("outgoing requests reuse cached edits and summaries directly", () => {
   const view = cache.read(projection);
   const rawRequest = structuredClone(projection.messages);
   const outgoing = cache.request(rawRequest);
+  assert.equal(outgoing, view);
   assert.equal(outgoing[0], rawRequest[0]);
-  assert.equal(outgoing[1], view[1]);
-  assert.equal(outgoing[2], view[2]);
+  assert.equal(cache.request(structuredClone(projection.messages)), outgoing);
+});
+
+test("static reads rebuild a shared request list from saved history", () => {
+  const session = SessionManager.inMemory(process.cwd());
+  session.appendMessage({ role: "user", content: "Question", timestamp: 1 });
+  session.appendCustomEntry(RECORD_TYPE, { version: 1, edits: [], summary: "Carry this fact." } satisfies RecordData);
+  const projection = session.buildSessionProjection();
+  const cache = createEditedHistory();
+  cache.read(projection);
+  const outgoing = cache.request(structuredClone(projection.messages));
+  outgoing.shift();
+
+  const saved = cache.read(projection);
+  assert.notEqual(saved, outgoing);
+  assert.equal(saved.length, 2);
+  assert.equal(saved[0], projection.messages[0]);
 });
 
 test("mutating a retained block in a cached edit leaves the saved reply intact", () => {

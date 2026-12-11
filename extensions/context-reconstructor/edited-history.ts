@@ -10,8 +10,8 @@ type Snapshot = {
   tip: string | undefined;
   raw: AgentMessage[];
   messages: AgentMessage[];
-  positions: WeakMap<AgentMessage, number>;
-  requestOnly: boolean;
+  /** Saved-message positions until the view is handed to a request. */
+  savedPositions?: WeakMap<AgentMessage, number>;
   deferredSummary: boolean;
 };
 
@@ -53,7 +53,9 @@ function hasDeferredSummary({ entries }: HistoryProjection, raw: readonly AgentM
   return false;
 }
 
-function append(snapshot: Snapshot, messages: readonly AgentMessage[], from: number, tip: string): boolean {
+function append(
+  snapshot: Snapshot, messages: readonly AgentMessage[], from: number, tip: string, incoming?: readonly AgentMessage[],
+): boolean {
   if (snapshot.deferredSummary) {
     for (let i = from; i < messages.length; i++) {
       const message = messages[i];
@@ -64,13 +66,18 @@ function append(snapshot: Snapshot, messages: readonly AgentMessage[], from: num
       break;
     }
   }
+  const { savedPositions } = snapshot;
   for (let i = from; i < messages.length; i++) {
     const message = messages[i];
     const position = snapshot.raw.length;
     snapshot.raw.push(message);
     if (message.role === "bashExecution" && message.excludeFromContext) continue;
-    snapshot.messages.push(message);
-    snapshot.positions.set(message, position);
+    if (savedPositions) {
+      snapshot.messages.push(message);
+      savedPositions.set(message, position);
+    } else {
+      snapshot.messages.push(incoming![position]);
+    }
   }
   snapshot.tip = tip;
   return true;
@@ -121,7 +128,7 @@ function canReuseRequest(snapshot: Snapshot, manager: SessionTail, request: read
     }
   }
   if (cursor !== request.length) return false;
-  if (additions && !append(snapshot, additions, 0, leaf.id)) return false;
+  if (additions && !append(snapshot, additions, 0, leaf.id, request)) return false;
   snapshot.tip = leaf.id;
   return true;
 }
@@ -134,28 +141,24 @@ export function createEditedHistory() {
     messages: AgentMessage[],
     { tip = projection.entries.at(-1)?.sourceEntry.id, newTailSummary = false, request }: SnapshotOptions = {},
   ) {
-    let raw: AgentMessage[];
-    if (request) {
-      // Later request handlers can mutate either view. Preserve their shared message references in the copy.
-      ({ raw, messages } = structuredClone({ raw: request, messages }));
-    } else {
-      raw = projection.messages.slice();
-    }
-    const positions = new WeakMap<AgentMessage, number>();
-    for (let i = 0; i < raw.length; i++) {
-      positions.set(raw[i], i);
-    }
+    // Request views already own their contents. Keep only the inputs separate from later handlers.
+    const raw = request ? structuredClone(request) : projection.messages.slice();
+    let savedPositions: WeakMap<AgentMessage, number> | undefined;
     if (!request) {
+      savedPositions = new WeakMap();
+      for (let i = 0; i < raw.length; i++) {
+        savedPositions.set(raw[i], i);
+      }
       for (let i = 0; i < messages.length; i++) {
         const message = messages[i];
         // New user text and summaries already own their content. Other edited messages can share parts of a saved entry.
-        if (message.role !== "user" && !positions.has(message)) {
+        if (message.role !== "user" && !savedPositions.has(message)) {
           messages[i] = structuredClone(message);
         }
       }
     }
     snapshot = {
-      head: projection.entries[0]?.sourceEntry.id, tip, raw, messages, positions, requestOnly: request !== undefined,
+      head: projection.entries[0]?.sourceEntry.id, tip, raw, messages, savedPositions,
       deferredSummary: hasDeferredSummary(projection, raw, newTailSummary),
     };
     return messages;
@@ -167,22 +170,24 @@ export function createEditedHistory() {
     },
     remember,
     read(projection: HistoryProjection, rows?: readonly Row[]) {
-      if (snapshot && !snapshot.requestOnly && extendsSnapshot(snapshot, projection)) return snapshot.messages;
+      if (snapshot?.savedPositions && extendsSnapshot(snapshot, projection)) return snapshot.messages;
       return remember(projection, renderHistory(rows ?? indexHistory(projection)));
     },
     canReuseRequest(manager: SessionTail, messages: readonly AgentMessage[]) {
       return snapshot !== undefined && canReuseRequest(snapshot, manager, messages);
     },
     request(from: AgentMessage[]) {
-      const { messages, positions } = snapshot!;
-      const result: AgentMessage[] = [];
-      for (let i = 0; i < messages.length; i++) {
-        const message = messages[i];
-        const position = positions.get(message);
-        // Pi already copied unchanged messages; edited messages and summaries come from the snapshot.
-        result.push(position === undefined ? message : from[position]);
+      const current = snapshot!;
+      const { messages, savedPositions } = current;
+      if (savedPositions) {
+        // Adopt Pi's copies in place before exposing a view built from saved history.
+        for (let i = 0; i < messages.length; i++) {
+          const position = savedPositions.get(messages[i]);
+          if (position !== undefined) messages[i] = from[position];
+        }
+        current.savedPositions = undefined;
       }
-      return result;
+      return messages;
     },
   };
 }

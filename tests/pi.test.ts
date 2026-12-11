@@ -142,6 +142,7 @@ test("a request after a saved reconstruction can reuse the edited history withou
       const outgoing = await session.extensionRunner.emitContext(incoming);
       const answer = outgoing.find((message) => message.role === "assistant");
       assert.deepEqual(answer?.content, [fauxText("Short evidence.")]);
+      assert.equal(await session.extensionRunner.emitContext(incoming), outgoing);
     } finally {
       manager.buildSessionProjection = buildProjection;
     }
