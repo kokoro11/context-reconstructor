@@ -77,15 +77,6 @@ export function readSettings(pi: ExtensionAPI, warn: (message: string) => void):
       else warn("Invalid context-reconstructor.trigger. Using Pi's compaction settings.");
     }
   }
-  const flag = pi.getFlag("reconstruct-threshold");
-  if (typeof flag === "string") {
-    const value = Number(flag);
-    if (!/^\d+$/.test(flag) || !Number.isSafeInteger(value) || value < 1) {
-      warn("--reconstruct-threshold requires a positive integer. Using settings.");
-    } else if (settings.trigger.type !== "never") {
-      settings.trigger = { type: "context-tokens", value };
-    }
-  }
   return settings;
 }
 

@@ -6,11 +6,13 @@ The planning model returns an Edit-Script as plain text. The extension validates
 
 ## History index
 
-The model receives the conversation and an index of editable history. Each row shows its role, estimated token count or `[protected]` status, image count when present, and a short text preview.
+The model receives the conversation and an index of editable history. Each row shows its role, estimated token count or `[protected]` status, image count when present, and a short text preview. Use [`protectedMessages`](settings.md#protected-messages) to choose which entries to protect.
 
 Previews use up to 128 UTF-8 bytes of source text per entry and shrink when the planning request has less room. The protected `#0 SYSTEM` row is omitted from the displayed index; other entries retain their numbers. These numbers are temporary and may change after reconstruction, so summaries should identify information by its content.
 
 Thinking entries can be opaque. They show a preview only when the provider supplies readable text.
+
+When applying edits to a request, the extension matches history by message count and ordered message types, including the block types within assistant messages. Content changes from other extensions are kept for entries that the edit plan leaves alone. If the count or types differ, reconstruction reports an error and leaves that request as it was, without asking for another plan.
 
 ## Example
 
@@ -84,11 +86,11 @@ A draft is rejected if that conversion would reformat a protected entry or an en
 - Ranges containing both protected and editable entries leave protected entries intact.
 - Targets outside the index or before `start` are skipped. A partially applied plan reports each skipped line, target, and reason.
 - The rejection marker rejects the whole draft even when it appears inside replacement text or a summary.
-- Automatic reconstruction also protects the latest user message and requires a reduction in estimated context size.
+- Both automatic and manual reconstruction require a reduction in estimated context size.
 
 The model gets up to three attempts to produce an acceptable plan. A retry uses the same conversation and adds the preceding script, when available, and its error to the final planning message. Connection failures follow Pi's separate retry settings.
 
-Cancellation, failure, and a plan that keeps everything leave the existing context unchanged.
+Cancellation, failure, and a plan that keeps everything leave the existing context unchanged. A plan that keeps everything has no separate result card.
 
 ## Results and cache measurements
 

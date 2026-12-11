@@ -16,7 +16,7 @@ const DETAILS = {
   summary: { label: "Context summary", hint: "to view summary" },
 } as const;
 export type CardDetail = { kind: keyof typeof DETAILS; text: string };
-export type ReconstructionOutcome = { status: "unchanged" | "cancelled" | "failed"; reason: string; detail?: CardDetail };
+export type ReconstructionOutcome = { status: "cancelled" | "failed"; reason: string; detail?: CardDetail };
 type Notice = { text: string; tone: Tone; detail?: CardDetail };
 
 function card(
@@ -116,7 +116,7 @@ export function registerTranscript(pi: ExtensionAPI) {
     },
     finish({ status, reason, detail }: ReconstructionOutcome) {
       if (status === "failed") notice(`Reconstruction failed: ${reason}`, "error", detail);
-      else notice(`Context unchanged: ${reason}`, "info", detail);
+      else notice(reason, "info", detail);
     },
   };
 }

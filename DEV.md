@@ -19,8 +19,9 @@ The integration tests run Pi's SDK with a scripted local provider; they need no 
 | --- | --- |
 | Parsing, protection, images, summaries, and tool history | `tests/protocol.test.ts` |
 | Requests, retries, persistence, branch replay, cards, and preview | `tests/pi.test.ts`, `tests/edited-history.test.ts` |
+| Planning history and shared acceptance rules across reconstruction modes | `tests/reconstruction-modes.test.ts` |
 | Context sizing and bounded tool previews | `tests/token-size.test.ts` |
-| Trigger timing and settings | `tests/settings.test.ts` |
+| Trigger timing, settings, and protected-message selectors | `tests/settings.test.ts` |
 | Shared planning history and cache reuse | `tests/prefix-mode.test.ts` |
 | Serialized Anthropic and OpenAI Responses requests | `tests/prefix-wire.test.ts` |
 | Queued input, Escape, and status restoration | `tests/progress.test.ts` |
@@ -50,7 +51,7 @@ The script format is documented in [Edit-Script](docs/edit-script.md), and user-
 
 The entry point replaces native compaction by cancelling `session_before_compact`. `context_with_system` runs before the provider request, with the system and tool declarations already in the transcript. Pi's native compaction would rebuild the head, even with an extension-supplied summary.
 
-`history.ts` verifies that the request still matches the branch projection before applying positional edits. Stable session entry and content block IDs bind the script to this history. The branch stores a sparse, versioned `custom` record of resolved edits per reconstruction. Replaying edits by ID avoids renumbering old records when earlier rows disappear. Range summaries use the last selected row's ID, including when that row is dropped; the position of each custom record anchors its optional tail summary.
+`history.ts` binds request entries to the branch projection by count and ordered message and assistant-block types. A structural mismatch stops that reconstruction before any planning attempts. Stable session entry IDs and block positions bind the script to this history. The branch stores a sparse, versioned `custom` record of resolved edits per reconstruction. Replaying edits by ID avoids renumbering old records when earlier rows disappear. Range summaries use the last selected row's ID, including when that row is dropped; the position of each custom record anchors its optional tail summary.
 
 With `noMidRunTrigger` enabled, `before_agent_start` arms the first request for a new user prompt. Tool follow-ups and retries still replay edits. Before checking tokens, the extension compares recent saved entries to the last automatic attempt; an unchanged conversation and model skip another plan without projecting the branch. `agent_end` reads saved usage and subscribes to `agent_before_settle` only when the threshold is exceeded. Pi builds full branch previews for that event, so short replies skip the previews. The one-shot handler validates the settled history after Pi drains continuations; it does not request a new agent turn. A new low-level run gets its own check, and `agent_settled` releases any unused subscription.
 
@@ -60,6 +61,8 @@ With `noMidRunTrigger` enabled, `before_agent_start` arms the first request for 
 
 `preview.ts` uses the same planner input builder for `/reconstruct-ctx`. It displays only the index through a terminal notice, without appending entries or sending a model request. `transcript.ts` strips terminal control characters before displaying model-supplied text.
 
+`settings.ts` validates [protected-message selectors](docs/settings.md#protected-messages). Reconstruction and `/reconstruct-ctx` both call `protectHistory` in `history.ts` before building the hint. Assistant selectors that distinguish replies use the source message's `stopReason`; tool selectors match indexed calls and results even if replay sends them as ordinary history. The protected flags are used to display the hint and validate edits for the current plan.
+
 Pi represents several indexed rows in one assistant message. `renderHistory` reuses unchanged messages and blocks and rebuilds only affected messages. `plan.ts` passes affected row positions to `tool-history.ts` so it pairs calls and results only in exchanges touched by a draft. If a pair is split or its signed thinking changes, it records which calls or results to send as ordinary history, preserving their content and order without fabricating a tool reply. `history-markup.ts` formats these blocks and escapes literal closing tags in their text. If conversion would reformat any protected or pre-`start` entry, the whole draft is rejected before it can be saved. If the edit record lands inside a tool exchange, its tail summary is indexed after the results so its user message does not split the exchange. The provider controls its own message encoding and cache policy.
 
 For `THINK` token limits, `history.ts` uses reported reasoning usage when a response has exactly one thinking block. Otherwise it estimates from readable text; opaque payload bytes are provider metadata.
@@ -68,11 +71,13 @@ For `THINK` token limits, `history.ts` uses reported reasoning usage when a resp
 
 `footer-context.ts` wraps `AgentSession.getContextUsage()` for bound terminal sessions. When a reconstruction checkpoint is newer than the latest valid reply, it returns unknown usage, matching Pi's built-in compaction. The footer never uses the checkpoint's token estimate. New usage, native edits, and compaction return control to Pi.
 
-`edited-history.ts` keeps one rendered snapshot of the active branch. An accepted draft replaces it; planning, previews, and outgoing requests reuse it. On a request hit, it validates Pi's messages against the saved original prefix and reads only newer entries from the session. It builds the full branch view on a miss or when preparing a new plan. Ordinary tool results append directly; a result or system update that belongs before a deferred summary falls back to replay. Older context edits and native compaction also invalidate the fast path. Branch changes and shutdown clear the snapshot. Requests take unchanged messages from Pi's request copy and copy the edited messages separately so later handlers cannot change the retained snapshot.
+`edited-history.ts` keeps one rendered snapshot of the active branch. An exact payload match allows reuse and reads only newer entries from the session. Payload changes miss the cache but can still match by structure; request-only contents are rendered separately and never become the saved snapshot. Ordinary tool results append directly; a result or system update that belongs before a deferred summary falls back to replay. Older context edits and native compaction also invalidate the fast path. Branch changes and shutdown clear the snapshot. On a hit, requests take unchanged messages from Pi's request copy and copy the edited messages separately so later handlers cannot change the retained snapshot.
 
 ## Planning requests
 
 `settings.ts` reads Pi's merged settings after binding the session. Manual, automatic, and preview commands share the planning input builder. `planner.ts` budgets the complete conversation and formats the final user message. Retries use the same conversation and carry forward only the preceding draft and error. They reuse the rendered hint when it fits and shorten previews under the same row headings when space runs short. Planning usage is recorded separately; Pi's provider retry policy is independent of draft validation.
+
+Request-time planning indexes the incoming messages before rendering prior edits. After-reply planning, `/reconstruct`, and preview index the saved branch. Both reconstruction modes apply the same size check. When request contents differ, the comparison estimates the starting size from the rendered request rather than using the saved branch's count.
 
 `json-shape.ts` measures tool JSON without generating the serialized body and stops previews at their requested length. The planning budget and hint rows share measured lengths across retries. Numeric truncation of tool arguments uses `json-truncate.ts`: reserve space for the JSON structure, share the remaining escaped UTF-8 bytes among string values, and fall back to a plain byte prefix if the structure does not fit.
 

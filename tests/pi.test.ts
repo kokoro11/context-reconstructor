@@ -58,7 +58,7 @@ test("automatic reconstruction replaces a rejected draft before sending the edit
     assert.equal(faux.getPendingResponseCount(), 0);
     const hint = hintText(requests[1]);
     assert.doesNotMatch(hint, /^#0 SYSTEM/m);
-    assert.match(hint, /^#1 USER \[protected\] :original request$/m);
+    assert.match(hint, /^#1 USER \[\d+ tok\] :original request$/m);
     const preview = /^#2 ASSISTANT \[\d+ tok\] :(.*)$/m.exec(hint)?.[1];
     assert.ok(preview);
     assert.equal(preview, "large evidence " + "🦉".repeat(28) + "...");
@@ -389,7 +389,7 @@ test("reconstruct-ctx shows only indexed rows without sending them or adding ses
       preview = message;
     };
     faux.setResponses([
-      fauxAssistantMessage("Evidence for the planner.\nSecond line."),
+      fauxAssistantMessage("Evidence for the planner.\nSecond line. " + "More details. ".repeat(600)),
       (context) => {
         assert.ok(hintText(context).endsWith(`\nCompaction Hint:\n${preview}`));
         return plan("#2 start\n#2 truncate :Short evidence.");
@@ -403,7 +403,7 @@ test("reconstruct-ctx shows only indexed rows without sending them or adding ses
     });
     const entriesBefore = manager.getEntries().slice();
     await session.prompt("/reconstruct-ctx focus on evidence");
-    assert.match(preview, /^#1 USER \[protected\] \[1 images\] "initial request\\n\[image\]"\n#2 ASSISTANT \[\d+ tok\] "Evidence for the planner\.\\nSecond line\."$/);
+    assert.match(preview, /^#1 USER \[protected\] \[1 images\] "initial request\\n\[image\]"\n#2 ASSISTANT \[\d+ tok\] "Evidence for the planner\.\\nSecond line\. More details\. .*\.\.\."$/);
     assert.deepEqual(manager.getEntries(), entriesBefore);
     assert.equal(faux.getPendingResponseCount(), 1);
     await session.prompt("/reconstruct focus on evidence");
@@ -510,7 +510,7 @@ test("rejects tool calls and unfinished scripts before applying a complete text 
   }
 });
 
-test("manual reconstruction explains in chat why it kept the context unchanged or failed", async () => {
+test("manual reconstruction explains failed attempts without a separate no-op card", async () => {
   const { session, manager, faux, chat, renderEntry } = await fixture(false, undefined, {
     "context-reconstructor": { protectedMessages: ["ASSISTANT"] },
   });
@@ -530,12 +530,11 @@ test("manual reconstruction explains in chat why it kept the context unchanged o
       (context) => { outgoing = context; return fauxAssistantMessage("continued"); },
     ]);
     await session.prompt("/reconstruct");
-    assert.match(chat.at(-1) ?? "", /no conversation entries to edit/i);
+    assert.deepEqual(chat, []);
     await session.prompt("initial request");
     await session.prompt("/reconstruct");
-    assert.match(chat.at(-1) ?? "", /model chose to keep/i);
-    assert.match(chat.at(-1) ?? "", /ctrl\+o.*edit plan/i);
-    assert.match(renderEntry(manager.getLeafEntry()!, true) ?? "", /#2 start\n#2 keep/);
+    assert.match(chat.at(-1) ?? "", /Asking the model for an edit plan/);
+    assert.equal(faux.getPendingResponseCount(), 4);
     await session.prompt("/reconstruct");
     const rejected = manager.getBranch().find((entry) =>
       renderEntry(entry)?.includes("Attempt 1/3 rejected: Line 3: #2 truncate: the entry is protected."));

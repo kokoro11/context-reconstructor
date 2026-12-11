@@ -1,5 +1,6 @@
 /** Wire branch-local reconstruction into Pi's request, command, and session lifecycle. */
 
+import { isDeepStrictEqual } from "node:util";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import {
   SettingsManager,
@@ -12,7 +13,7 @@ import { createEditedHistory } from "./edited-history.ts";
 import { registerEditorProgress } from "./editor-progress.ts";
 import { registerFooterContext } from "./footer-context.ts";
 import {
-  indexHistory, matchesHistory, protectHistory, readRecord, RECORD_TYPE, renderHistory, sessionTokens,
+  indexHistory, protectHistory, readRecord, RECORD_TYPE, renderHistory, sessionTokens,
   type Edit, type HistoryProjection, type Row,
 } from "./history.ts";
 import { createNativeRequest } from "./native-request.ts";
@@ -27,7 +28,14 @@ import { messageTokens } from "./token-size.ts";
 import { NOTICE_TYPE, registerTranscript, replyDetail, requestDetail, type CardDetail, type ReconstructionOutcome } from "./transcript.ts";
 import { registerTreeCheckpoints } from "./tree.ts";
 
-type Reconstruction = { status: "applied" } | ReconstructionOutcome;
+type Reconstruction = { status: "applied"; messages: AgentMessage[] } | { status: "unchanged" } | ReconstructionOutcome;
+type ReconstructionOptions = {
+  tokensBefore: number | null;
+  manual?: boolean;
+  instructions?: string;
+  requestRows?: boolean;
+};
+const HISTORY_SHAPE_ERROR = "The request has a different number or type of history entries from the saved conversation.";
 
 function isConversationMessage(message: AgentMessage): boolean {
   return message.role !== "system" && !(message.role === "bashExecution" && message.excludeFromContext);
@@ -43,14 +51,14 @@ function historyTip(manager: ExtensionContext["sessionManager"]): string | undef
   return entry?.id;
 }
 
-function estimateEditedTokens(messages: readonly AgentMessage[], rows: readonly Row[], changes: ReadonlyMap<string, Edit>): number {
+function estimateEditedTokens(messages: readonly AgentMessage[], rows: readonly Row[], changes?: ReadonlyMap<string, Edit>): number {
   let tokens = 0;
   for (let i = 0; i < messages.length; i++) {
     tokens += messageTokens(messages[i]);
   }
   for (let i = 0; i < rows.length; i++) {
     const { key, block, reasoningTokens, edit } = rows[i];
-    if (block?.type === "thinking" && reasoningTokens !== undefined && !edit && !changes.has(key)) {
+    if (block?.type === "thinking" && reasoningTokens !== undefined && !edit && !changes?.has(key)) {
       // Pi's estimate already includes the visible thinking text.
       tokens += Math.max(0, reasoningTokens - Math.ceil(block.thinking.length / 4));
     }
@@ -118,14 +126,10 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     return true;
   }
 
-  async function tryAutomatic(
-    rows: Row[], projection: HistoryProjection, ctx: ExtensionContext, tokensBefore: number,
-  ): Promise<boolean> {
-    const currentUser = rows.findLast((row) => row.role === "USER");
-    if (currentUser) currentUser.protected = true;
-    const result = await reconstruct(projection, rows, ctx, "", tokensBefore, false);
-    if ((result.status === "failed" || result.status === "cancelled") && !shuttingDown) transcript.finish(result);
-    return result.status === "applied";
+  function reportOutcome(result: Reconstruction): void {
+    if (!shuttingDown && (result.status === "failed" || result.status === "cancelled")) {
+      transcript.finish(result);
+    }
   }
 
   function armAfterReply(event: AgentEndEvent, ctx: ExtensionContext): void {
@@ -157,8 +161,8 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     const tokensBefore = manager.getLeafEntry()?.id === tip ? tokensAtEnd : sessionTokens(manager, messages, hasEdits);
     if (tokensBefore === null || tokensBefore <= trigger) return;
     const projection = event.entries.length ? manager.buildSessionProjection() : { messages, entries };
-    if (!matchesHistory(projection, messages) || !claimAutomatic(projection, ctx)) return;
-    await tryAutomatic(indexHistory(projection), projection, ctx, tokensBefore);
+    if (!claimAutomatic(projection, ctx)) return;
+    reportOutcome(await reconstruct(projection, indexHistory(projection), ctx, { tokensBefore }));
   }
 
   function restore(ctx: ExtensionContext): void {
@@ -169,26 +173,29 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     );
   }
 
-  function planning(projection: HistoryProjection, rows: Row[], ctx: ExtensionContext, model: PlannerModel, instructions: string) {
+  function planning(
+    projection: HistoryProjection, rows: Row[], ctx: ExtensionContext, model: PlannerModel, instructions: string,
+    requestRows = false,
+  ) {
     const requestSettings = SettingsManager.inMemory(pi.getSettings());
     const blockImages = requestSettings.getBlockImages();
-    const history = hasEdits ? editedHistory.read(projection, rows) : projection.messages;
+    const history = requestRows ? renderHistory(rows)
+      : (hasEdits ? editedHistory.read(projection, rows) : projection.messages);
     const { prefixMode, summaryGuide } = settings;
     const native = prefixMode ? nativeRequest.forPlanning(ctx, model, history, blockImages)
       : { model, messages: providerMessages(history, blockImages) };
     const source = { ...native, prefixMode };
-    return { source, requestSettings, buildPrompt: preparePlan(source, rows, instructions, summaryGuide) };
+    return { history, source, requestSettings, buildPrompt: preparePlan(source, rows, instructions, summaryGuide) };
   }
 
   async function reconstruct(
-    projection: HistoryProjection, rows: Row[], ctx: ExtensionContext, instructions: string, tokensBefore: number | null, manual: boolean,
+    projection: HistoryProjection, rows: Row[], ctx: ExtensionContext,
+    { tokensBefore, manual = false, instructions = "", requestRows = false }: ReconstructionOptions,
   ): Promise<Reconstruction> {
-    if (active) return { status: "unchanged", reason: "Reconstruction is already running." };
-    if (!ctx.model) return { status: "unchanged", reason: "Select a model before reconstructing." };
+    if (active) return { status: "unchanged" };
+    if (!ctx.model) return { status: "failed", reason: "Select a model before reconstructing." };
     protectHistory(rows, settings.protectedMessages);
-    if (!rows.some((row) => !row.protected)) {
-      return { status: "unchanged", reason: "There are no conversation entries to edit yet. Send a message first." };
-    }
+    if (!rows.some((row) => !row.protected)) return { status: "unchanged" };
     const model = ctx.model;
     const tip = historyTip(ctx.sessionManager);
     const run = startReconstruction(ctx, manual);
@@ -196,7 +203,8 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     const { controller } = run;
     const signal = ctx.signal ? AbortSignal.any([ctx.signal, controller.signal]) : controller.signal;
     try {
-      const { source, requestSettings, buildPrompt } = planning(projection, rows, ctx, model, instructions);
+      const { history, source, requestSettings, buildPrompt } = planning(projection, rows, ctx, model, instructions, requestRows);
+      const before = requestRows || tokensBefore === null ? estimateEditedTokens(history, rows) : tokensBefore;
       let previous: PreviousAttempt | undefined;
       for (let attempt = 1; ; attempt++) {
         const prompt = buildPrompt(previous);
@@ -224,11 +232,11 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
             const { record, options } = resolved;
             const messages = renderHistory(rows, options);
             const tokensAfter = estimateEditedTokens(messages, rows, options.changes);
-            if (manual || (tokensBefore !== null && tokensAfter < tokensBefore)) {
+            if (tokensAfter < before) {
               record.script = plan.script;
-              record.stats = { kept: rows.length - record.edits.length, tokensBefore, tokensAfter };
-              if (tokensBefore !== null && tokensBefore > 0) {
-                record.stats.cacheHitRate = plan.response.usage.cacheRead / tokensBefore;
+              record.stats = { kept: rows.length - record.edits.length, tokensBefore: before, tokensAfter };
+              if (before > 0) {
+                record.stats.cacheHitRate = plan.response.usage.cacheRead / before;
               }
               pi.appendEntry(RECORD_TYPE, record);
               const checkpoint = ctx.sessionManager.getLeafEntry()!;
@@ -236,9 +244,10 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
                 // Match the timestamp used when this tail summary is replayed from the saved record.
                 messages[messages.length - 1].timestamp = Date.parse(checkpoint.timestamp);
               }
-              editedHistory.remember(projection, messages, checkpoint.id, !!record.summary);
+              // Never reuse a provider request's temporary payload as the saved branch view.
+              if (!requestRows) editedHistory.remember(projection, messages, checkpoint.id, !!record.summary);
               hasEdits = true;
-              return { status: "applied" };
+              return { status: "applied", messages };
             }
             rejection = { reason: "The edit plan would not reduce the context size.", retry: true };
           } else {
@@ -252,7 +261,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
           : response && replyDetail(response);
         const { reason } = rejection;
         if ("failed" in plan && plan.failed) return { status: "failed", reason, detail };
-        if (!rejection.retry) return { status: "unchanged", reason, detail };
+        if (!rejection.retry) return { status: "unchanged" };
         if (attempt === MAX_PLAN_ATTEMPTS) return { status: "failed", reason, detail };
         transcript.retry(attempt, MAX_PLAN_ATTEMPTS, reason, detail);
         previous = { reason, draft: "script" in plan ? plan.script : plan.draft };
@@ -268,10 +277,6 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     }
   }
 
-  pi.registerFlag("reconstruct-threshold", {
-    type: "string",
-    description: "Override the automatic reconstruction threshold in tokens",
-  });
   pi.on("session_start", (_event, ctx) => {
     restore(ctx);
     settings = readSettings(pi, (message) => notice(message, "warning"));
@@ -328,9 +333,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
       const projection = ctx.sessionManager.buildSessionProjection();
       const rows = indexHistory(projection);
       const tokensBefore = sessionTokens(ctx.sessionManager, projection.messages, hasEdits);
-      const result = await reconstruct(projection, rows, ctx, args.trim(), tokensBefore, true);
-      if (shuttingDown || result.status === "applied") return;
-      transcript.finish(result);
+      reportOutcome(await reconstruct(projection, rows, ctx, { tokensBefore, manual: true, instructions: args.trim() }));
     },
   });
   registerHintPreview(pi, () => settings.protectedMessages,
@@ -348,19 +351,23 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     const tokensBefore = check ? sessionTokens(ctx.sessionManager, from, replay) : null;
     const needsPlan = tokensBefore !== null && tokensBefore > trigger;
     if (!replay && !needsPlan) return;
-    if (replay && !needsPlan) {
-      const status = editedHistory.matchRequest(ctx.sessionManager, from);
-      if (status === "matched") return editedHistory.request(from);
-      if (status === "changed") return;
-    }
+    if (replay && !needsPlan && editedHistory.canReuseRequest(ctx.sessionManager, from)) return editedHistory.request(from);
     const projection = ctx.sessionManager.buildSessionProjection();
-    if (!matchesHistory(projection, from)) return;
-    let rows: Row[] | undefined;
-    if (needsPlan && claimAutomatic(projection, ctx)) {
-      rows = indexHistory(projection);
-      if (await tryAutomatic(rows, projection, ctx, tokensBefore)) return editedHistory.request(from);
+    const plan = needsPlan && claimAutomatic(projection, ctx);
+    if (!plan && !replay) return;
+    const request = isDeepStrictEqual(projection.messages, from) ? undefined : from;
+    const rows = request ? indexHistory(projection, request) : indexHistory(projection);
+    if (!rows) {
+      reportOutcome({ status: "failed", reason: HISTORY_SHAPE_ERROR });
+      return;
+    }
+    if (plan) {
+      const result = await reconstruct(projection, rows, ctx, { tokensBefore, requestRows: request !== undefined });
+      if (result.status === "applied") return request ? result.messages : editedHistory.request(from);
+      reportOutcome(result);
     }
     if (replay) {
+      if (request) return renderHistory(rows);
       editedHistory.read(projection, rows);
       return editedHistory.request(from);
     }

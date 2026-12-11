@@ -1,8 +1,13 @@
 # Changelog
 
-## Unreleased
+## 1.2.0
 
-- Protect intermediate or completed assistant text, all tool calls and results, or all thinking entries in reconstruction settings.
+- Use `ASSISTANT:mid` or `ASSISTANT:end` to protect unfinished or completed assistant text separately.
+- Use `TOOL` to protect all tool calls and results, or `THINK` to protect all thinking entries.
+- Automatic reconstruction can now edit the latest user message. Add `USER` to `protectedMessages` to protect user messages.
+- Manual reconstruction now saves only plans that shrink the context. A plan that keeps everything leaves no separate result card.
+- Reconstruction works with extensions that change message contents while keeping the same history structure.
+- Removed `--reconstruct-threshold` CLI flag.
 
 ## 1.1.1
 

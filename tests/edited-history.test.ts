@@ -23,13 +23,13 @@ test("a saved reconstruction is reused for previews and extended with new messag
   const followUp = { role: "user", content: "Continue", timestamp: 2 } as const;
   session.appendMessage(followUp);
   const incoming = structuredClone([...original.messages, followUp]);
-  assert.equal(cache.matchRequest(session, incoming), "matched");
+  assert.equal(cache.canReuseRequest(session, incoming), true);
   assert.equal(rendered.length, 3);
   assert.equal(rendered[2], followUp);
   assert.equal(cache.request(incoming)[2], incoming[2]);
 });
 
-test("a changed request cannot advance the cached history even with the same saved position", () => {
+test("a rewritten request misses the cache without changing the saved view", () => {
   const session = SessionManager.inMemory(process.cwd());
   session.appendMessage({ role: "user", content: "Question", timestamp: 1 });
   session.appendCustomEntry(RECORD_TYPE, { version: 1, edits: [], summary: "Carry this fact." } satisfies RecordData);
@@ -38,8 +38,8 @@ test("a changed request cannot advance the cached history even with the same sav
   cache.read(projection);
 
   const changed = [{ role: "user", content: "Different question", timestamp: 1 }] as const;
-  assert.equal(cache.matchRequest(session, changed), "changed");
-  assert.equal(cache.matchRequest(session, projection.messages), "matched");
+  assert.equal(cache.canReuseRequest(session, changed), false);
+  assert.equal(cache.canReuseRequest(session, projection.messages), true);
 });
 
 test("changes to outgoing messages leave the cached and saved history intact", () => {
@@ -75,7 +75,7 @@ test("an edit to older session content replaces the cached prefix", () => {
   const before = cache.read(session.buildSessionProjection());
   session.appendContextEdit(question, { content: "Native edit" });
   const projection = session.buildSessionProjection();
-  assert.equal(cache.matchRequest(session, projection.messages), "miss");
+  assert.equal(cache.canReuseRequest(session, projection.messages), false);
   const after = cache.read(projection);
   assert.notEqual(after, before);
   const amended = after[0];
@@ -96,7 +96,7 @@ test("a new tool result extends the cached history after a settled summary", () 
     content: [{ type: "text", text: "Evidence" }],
   });
   const incoming = structuredClone(session.buildSessionProjection().messages);
-  assert.equal(cache.matchRequest(session, incoming), "matched");
+  assert.equal(cache.canReuseRequest(session, incoming), true);
   const outgoing = cache.request(incoming);
   assert.deepEqual(outgoing.map((message) => message.role), ["assistant", "user", "assistant", "toolResult"]);
   assert.equal(outgoing.at(-1), incoming.at(-1));
@@ -115,7 +115,7 @@ test("a late tool result still goes before a saved tail summary", () => {
     content: [{ type: "text", text: "Evidence" }],
   });
   const projection = session.buildSessionProjection();
-  assert.equal(cache.matchRequest(session, projection.messages), "miss");
+  assert.equal(cache.canReuseRequest(session, projection.messages), false);
   const updated = cache.read(projection);
   assert.deepEqual(updated.map((message) => message.role), ["assistant", "toolResult", "user"]);
 });

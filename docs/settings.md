@@ -23,22 +23,14 @@ Reconstruction is requested when context size exceeds the selected threshold.
 | `trigger.type` | `trigger.value` |
 | --- | --- |
 | `default` | Omit. Follow Pi's `compaction.enabled` and `reserveTokens`, including model overrides. |
-| `context-threshold` | A percentage greater than `0` and at most `100`, such as `80` for 80% of the model's context window. |
-| `context-tokens` | A positive integer, such as `80000` tokens. |
-| `reserve-tokens` | A nonnegative integer, such as `16000` tokens to leave free. |
+| `context-threshold` | A percentage greater than `0` and at most `100`, such as `80` for 80% of the context window. |
+| `context-tokens` | A positive integer. Automatic reconstruction is triggered when the context window grows larger than this value. |
+| `reserve-tokens` | A nonnegative integer. Automatic reconstruction is triggered when the remaining context window falls below this value. |
 | `never` | Omit. Disable automatic reconstruction; `/reconstruct` remains available. |
 
 Omitting `trigger` selects `default`. Pi still checks whether to compact before the extension can cancel it. To skip those native checks and keep automatic reconstruction, set `compaction.enabled` to `false` and choose an explicit threshold such as `context-threshold`.
 
-The CLI flag overrides the threshold unless the trigger is `never`:
-
-```sh
-pi --reconstruct-threshold 80000
-```
-
-The extension must be loaded for this flag to be available. It accepts a positive integer.
-
-Choose a threshold that leaves room for the planning instructions, index, and reply. Automatic reconstruction protects the latest user message and accepts only plans that reduce the estimated context size.
+Choose a threshold that leaves room for the planning instructions, index, and reply.
 
 ## Check timing
 
@@ -47,6 +39,8 @@ Choose a threshold that leaves room for the planning instructions, index, and re
 After an automatic reconstruction attempt, the extension will not retry with unchanged conversation history and the same model. It becomes eligible again when the conversation changes or you switch models.
 
 Set it to `false` to check before every model request, including tool follow-ups and retries. In this mode there is no separate end-of-run check.
+
+Before sending a request, automatic reconstruction builds its index from the messages already prepared for that request. After a reply, automatic reconstruction uses the saved conversation on the active branch, just like `/reconstruct`.
 
 ## Planning and prompt caching
 
@@ -75,17 +69,17 @@ For a one-time focus, pass text to `/reconstruct` instead of changing settings.
 | --- | --- |
 | `USER` | User messages |
 | `ASSISTANT` | All assistant text |
-| `ASSISTANT:mid` | Assistant text from replies that did not finish normally, such as tool calls or replies cut short |
+| `ASSISTANT:mid` | Assistant text from replies that request tools, reach the output limit, or otherwise do not finish normally |
 | `ASSISTANT:end` | Assistant text from replies that finished normally |
 | `THINK` | All thinking entries |
 | `SUMMARY` | Existing summaries |
 | `TOOL` | All tool calls and results |
 | `TOOL:<name>` | Both calls and results for an exact, case-sensitive tool name |
 
-The assistant selectors use Pi's recorded stop reason for each reply: `stop` counts as `end`, and all other reasons count as `mid`. Use `THINK` or `TOOL` to protect thinking or tool entries from the same reply. Pi's system entries are always protected.
+Pi records why each reply stopped. `stop` matches `ASSISTANT:end`; every other reason matches `ASSISTANT:mid`. For example, `length` means the model reached its output limit and stopped generating. Shortening an old reply during reconstruction leaves its recorded reason unchanged.
 
-Protection prevents edits to the selected entries. A range can still edit unprotected entries around them. A drop or truncation aimed entirely at protected entries rejects the draft.
+Adding a selector protects matching entries in future plans and leaves past edits in place. Pi's system entries are always protected. See the [Edit-Script validation rules](edit-script.md#validation-and-retries) for how edits that target protected entries are handled.
 
 ## Invalid settings
 
-Invalid values produce warnings in `[reconstruct]` cards. The affected option uses its default; invalid protected-message selectors are ignored. An invalid CLI threshold leaves the configured trigger in place.
+Invalid values produce warnings in `[reconstruct]` cards. The affected option uses its default; invalid protected-message selectors are ignored.

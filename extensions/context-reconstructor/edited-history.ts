@@ -80,24 +80,25 @@ function extendsSnapshot(snapshot: Snapshot, { entries, messages }: HistoryProje
   return append(snapshot, messages, snapshot.raw.length, entries[entries.length - 1].sourceEntry.id);
 }
 
-function matchRequest(snapshot: Snapshot, manager: SessionTail, request: readonly AgentMessage[]): "matched" | "changed" | "miss" {
+/** An exact payload match only decides whether the rendered snapshot is reusable. */
+function canReuseRequest(snapshot: Snapshot, manager: SessionTail, request: readonly AgentMessage[]): boolean {
   const leaf = manager.getLeafEntry();
-  if (!leaf) return "miss";
+  if (!leaf) return false;
   let entry: SessionEntry | undefined = leaf;
   let tail: SessionEntry[] | undefined;
   while (entry && entry.id !== snapshot.tip) {
-    if (revisesPrefix(entry)) return "miss";
+    if (revisesPrefix(entry)) return false;
     if (entry.type === "message" || entry.type === "custom_message" || entry.type === "branch_summary") {
       (tail ??= []).push(entry);
     }
     entry = entry.parentId ? manager.getEntry(entry.parentId) : undefined;
   }
-  if (!entry) return "miss";
+  if (!entry) return false;
 
   const { raw } = snapshot;
-  if (request.length < raw.length) return "changed";
+  if (request.length < raw.length) return false;
   for (let i = 0; i < raw.length; i++) {
-    if (!isDeepStrictEqual(raw[i], request[i])) return "changed";
+    if (!isDeepStrictEqual(raw[i], request[i])) return false;
   }
   let cursor = raw.length;
   let additions: AgentMessage[] | undefined;
@@ -106,15 +107,15 @@ function matchRequest(snapshot: Snapshot, manager: SessionTail, request: readonl
       const messages = sessionEntryToContextMessages(tail[i]);
       for (let j = 0; j < messages.length; j++) {
         const message = messages[j];
-        if (!isDeepStrictEqual(message, request[cursor++])) return "changed";
+        if (!isDeepStrictEqual(message, request[cursor++])) return false;
         (additions ??= []).push(message);
       }
     }
   }
-  if (cursor !== request.length) return "changed";
-  if (additions && !append(snapshot, additions, 0, leaf.id)) return "miss";
+  if (cursor !== request.length) return false;
+  if (additions && !append(snapshot, additions, 0, leaf.id)) return false;
   snapshot.tip = leaf.id;
-  return "matched";
+  return true;
 }
 
 export function createEditedHistory() {
@@ -146,8 +147,8 @@ export function createEditedHistory() {
       if (snapshot && extendsSnapshot(snapshot, projection)) return snapshot.messages;
       return remember(projection, renderHistory(rows ?? indexHistory(projection)));
     },
-    matchRequest(manager: SessionTail, messages: readonly AgentMessage[]) {
-      return snapshot ? matchRequest(snapshot, manager, messages) : "miss";
+    canReuseRequest(manager: SessionTail, messages: readonly AgentMessage[]) {
+      return snapshot !== undefined && canReuseRequest(snapshot, manager, messages);
     },
     request(from: AgentMessage[]) {
       const { messages, positions } = snapshot!;

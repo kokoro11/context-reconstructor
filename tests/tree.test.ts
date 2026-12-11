@@ -108,7 +108,7 @@ test("the native branch summarizer still receives the original departing message
     faux.setResponses([
       fauxAssistantMessage("Shared answer."),
       fauxAssistantMessage("Target answer."),
-      fauxAssistantMessage("Unedited source answer."),
+      fauxAssistantMessage("Unedited source answer. " + "Extra branch history. ".repeat(20)),
       fauxAssistantMessage("#1 start\n#2 truncate :Edited shared answer.\n#4 truncate :Edited source answer.\nsummary>\nSource checkpoint."),
       (context) => {
         summaryInput = userText(context);

@@ -1,6 +1,5 @@
 /** Map indexed history, branch-local edit records, and native Pi messages onto each other. */
 
-import { isDeepStrictEqual } from "node:util";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage, TextContent } from "@earendil-works/pi-ai";
 import {
@@ -167,9 +166,24 @@ function onlyThinkingIndex(content: readonly AssistantBlock[]): number {
 
 export type HistoryProjection = Pick<SessionProjection, "entries" | "messages">;
 
-/** Earlier extensions can alter a request; positional edits require Pi's matching transcript. */
-export function matchesHistory(projection: HistoryProjection, request: readonly AgentMessage[]): boolean {
-  return isDeepStrictEqual(projection.messages, request);
+/** Position binds saved edits to entries, even when an earlier extension changes their contents. */
+function matchesHistory(projection: HistoryProjection, request: readonly AgentMessage[]): boolean {
+  const { messages } = projection;
+  if (messages.length !== request.length) return false;
+  for (let i = 0; i < messages.length; i++) {
+    const saved = messages[i];
+    const current = request[i];
+    if (saved.role !== current.role) return false;
+    if (saved.role === "assistant" && current.role === "assistant") {
+      if (saved.content.length !== current.content.length) return false;
+      for (let j = 0; j < saved.content.length; j++) {
+        if (saved.content[j].type !== current.content[j].type) return false;
+      }
+    } else if (saved.role === "bashExecution" && current.role === "bashExecution") {
+      if (!!saved.excludeFromContext !== !!current.excludeFromContext) return false;
+    }
+  }
+  return true;
 }
 
 export function indexHistory(projection: HistoryProjection): Row[];

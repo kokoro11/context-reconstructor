@@ -32,7 +32,7 @@ test("a reply below the reconstruction threshold needs no new session projection
   }
 });
 
-test("the default trigger uses the model's reserve and leaves recent assistant entries editable", async () => {
+test("the default trigger uses the model's reserveTokens setting", async () => {
   const { session, faux, manager, errors } = await fixture(true, undefined, {
     compaction: {
       reserveTokens: 0,
@@ -184,12 +184,13 @@ test("manual reconstruction protects configured roles and both entries for the n
     let hint = "";
     faux.setResponses([
       fauxAssistantMessage([
+        fauxThinking(LONG_ANSWER),
         fauxThinking("temporary reasoning"),
         fauxToolCall("lookup", {}, { id: "lookup" }),
         fauxToolCall("lookup_other", {}, { id: "other" }),
       ]),
       fauxAssistantMessage("Keep the answer."),
-      fauxAssistantMessage("#0 start\nsummary>\nKeep the summary."),
+      fauxAssistantMessage("#2 start\n#2 drop\nsummary>\nKeep the summary."),
       (context) => {
         hint = userText(context);
         return fauxAssistantMessage("#1 start\n#1~8 drop");
@@ -199,7 +200,7 @@ test("manual reconstruction protects configured roles and both entries for the n
     await session.prompt("Keep the request.");
     await session.prompt("/reconstruct");
     assert.match(renderEntry(manager.getLeafEntry()!, true, 2048) ?? "",
-      /0 entries dropped, 0 entries truncated; 8 entries kept, 1 summary written; \+\d+ tokens, -[\d.]+% compressed/);
+      /1 entry dropped, 0 entries truncated; 8 entries kept, 1 summary written; -\d+ tokens, [\d.]+% compressed/);
     await session.prompt("/reconstruct");
     assert.match(chat.at(-1) ?? "", /Context reconstructed: 3 entries dropped, 0 entries truncated; 6 entries kept, 0 summaries written/);
     await session.prompt("Continue.");
