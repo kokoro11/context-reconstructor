@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { createEditedHistory } from "../extensions/context-reconstructor/edited-history.ts";
 import { indexHistory, RECORD_TYPE, renderHistory, type RecordData } from "../extensions/context-reconstructor/history.ts";
@@ -55,12 +55,13 @@ test("a rewritten request replaces the cache without changing the saved view", (
   assert.equal(cache.canReuseRequest(session, projection.messages), true);
 });
 
-test("changes to outgoing messages leave the cached and saved history intact", () => {
+test("outgoing requests reuse cached edits and summaries directly", () => {
   const session = SessionManager.inMemory(process.cwd());
   session.appendMessage({ role: "user", content: "Question", timestamp: 1 });
   const reply = session.appendMessage(fauxAssistantMessage("Original answer"));
   session.appendCustomEntry(RECORD_TYPE, {
     version: 1, edits: [[`${reply}:0:0`, { text: "Short answer" }]],
+    summary: "Carry this fact.",
   } satisfies RecordData);
   const projection = session.buildSessionProjection();
   const cache = createEditedHistory();
@@ -68,16 +69,26 @@ test("changes to outgoing messages leave the cached and saved history intact", (
   const rawRequest = structuredClone(projection.messages);
   const outgoing = cache.request(rawRequest);
   assert.equal(outgoing[0], rawRequest[0]);
-  const [question, answer] = outgoing;
-  assert.ok(question.role === "user" && answer.role === "assistant" && answer.content[0].type === "text");
-  question.content = "Changed by a later handler";
-  answer.content[0].text = "Changed by a later handler";
-  const [cachedQuestion, cachedAnswer] = view;
-  const savedAnswer = session.buildSessionProjection().messages[1];
-  assert.ok(cachedQuestion.role === "user" && cachedAnswer.role === "assistant" && savedAnswer.role === "assistant");
-  assert.equal(cachedQuestion.content, "Question");
-  assert.deepEqual(cachedAnswer.content, [{ type: "text", text: "Short answer" }]);
-  assert.deepEqual(savedAnswer.content, [{ type: "text", text: "Original answer" }]);
+  assert.equal(outgoing[1], view[1]);
+  assert.equal(outgoing[2], view[2]);
+});
+
+test("mutating a retained block in a cached edit leaves the saved reply intact", () => {
+  const session = SessionManager.inMemory(process.cwd());
+  const reply = session.appendMessage(fauxAssistantMessage([fauxText("Original answer"), fauxText("Original note")]));
+  session.appendCustomEntry(RECORD_TYPE, {
+    version: 1, edits: [[`${reply}:0:0`, { text: "Short answer" }]],
+  } satisfies RecordData);
+  const projection = session.buildSessionProjection();
+  const cache = createEditedHistory();
+  cache.read(projection);
+  const [outgoing] = cache.request(structuredClone(projection.messages));
+  assert.ok(outgoing.role === "assistant" && outgoing.content[1].type === "text");
+  outgoing.content[1].text = "Changed by a later handler";
+
+  const [savedAnswer] = session.buildSessionProjection().messages;
+  assert.ok(savedAnswer.role === "assistant");
+  assert.deepEqual(savedAnswer.content, [fauxText("Original answer"), fauxText("Original note")]);
 });
 
 test("an edit to older session content replaces the cached prefix", () => {

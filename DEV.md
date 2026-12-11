@@ -71,7 +71,9 @@ For `THINK` token limits, `history.ts` uses reported reasoning usage when a resp
 
 `footer-context.ts` wraps `AgentSession.getContextUsage()` for bound terminal sessions. When a reconstruction checkpoint is newer than the latest valid reply, it returns unknown usage, matching Pi's built-in compaction. The footer never uses the checkpoint's token estimate. New usage, native edits, and compaction return control to Pi.
 
-`edited-history.ts` keeps one rendered snapshot of the active branch. An exact payload match allows reuse and reads only newer entries from the session. A request with changed contents but matching structure replaces this snapshot with its rendered view. Request-only snapshots are isolated from later request handlers; static planning and previews rebuild them from the saved branch before use. Ordinary tool results append directly; a result or system update that belongs before a deferred summary falls back to replay. Older context edits and native compaction also invalidate the fast path. Branch changes and shutdown clear the snapshot. On a hit, requests take unchanged messages from Pi's request copy and copy the edited messages separately so later handlers cannot change the retained snapshot.
+`edited-history.ts` keeps one rendered snapshot of the active branch. An exact payload match allows reuse and reads only newer entries from the session. A request with changed contents but matching structure replaces this snapshot with its rendered view. Static planning and previews rebuild request-only snapshots from the saved branch before use. Ordinary tool results append directly; a result or system update that belongs before a deferred summary falls back to replay. Older context edits and native compaction also invalidate the fast path. Branch changes and shutdown clear the snapshot.
+
+Requests take unchanged messages from Pi's request copy and reuse cached edits and summaries directly. The snapshot takes ownership of the edited data when built, so later in-place changes to these messages can affect later requests that reuse the snapshot but leave the saved conversation intact.
 
 ## Planning requests
 

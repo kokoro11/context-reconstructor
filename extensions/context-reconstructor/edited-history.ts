@@ -145,6 +145,15 @@ export function createEditedHistory() {
     for (let i = 0; i < raw.length; i++) {
       positions.set(raw[i], i);
     }
+    if (!request) {
+      for (let i = 0; i < messages.length; i++) {
+        const message = messages[i];
+        // New user text and summaries already own their content. Other edited messages can share parts of a saved entry.
+        if (message.role !== "user" && !positions.has(message)) {
+          messages[i] = structuredClone(message);
+        }
+      }
+    }
     snapshot = {
       head: projection.entries[0]?.sourceEntry.id, tip, raw, messages, positions, requestOnly: request !== undefined,
       deferredSummary: hasDeferredSummary(projection, raw, newTailSummary),
@@ -170,8 +179,8 @@ export function createEditedHistory() {
       for (let i = 0; i < messages.length; i++) {
         const message = messages[i];
         const position = positions.get(message);
-        // Pi already copied the raw messages for this request. Isolate only the edited or inserted ones.
-        result.push(position === undefined ? structuredClone(message) : from[position]);
+        // Pi already copied unchanged messages; edited messages and summaries come from the snapshot.
+        result.push(position === undefined ? message : from[position]);
       }
       return result;
     },

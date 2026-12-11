@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Reuse edited messages and summaries without copying them for each model request.
+
 ## 1.2.1
 
 - Avoid rebuilding conversation history when another extension makes the same message changes across model requests.
