@@ -28,7 +28,7 @@ export function planToolHistory(
     while (i > 0 && rows[i - 1].message === assistant) i--;
     let calls: Map<string, { index: number; result?: number }> | undefined;
     let changedSignedThinking = false;
-    let firstSignedThinking = -1;
+    let firstSignedThinking = Infinity;
     while (i < rows.length && rows[i].message === assistant) {
       const { block } = rows[i];
       if (block?.type === "toolCall") {
@@ -37,8 +37,8 @@ export function planToolHistory(
       if (block?.type === "thinking" && block.thinkingSignature) {
         if (edits.has(i)) {
           changedSignedThinking = true;
-        } else if (firstSignedThinking === -1) {
-          firstSignedThinking = i;
+        } else {
+          firstSignedThinking = Math.min(firstSignedThinking, i);
         }
       }
       i++;
@@ -63,7 +63,7 @@ export function planToolHistory(
       earliest = Math.min(earliest, index);
       (detached ??= new Set()).add(index);
     };
-    let firstNativeCall = -1;
+    let firstNativeCall = Infinity;
     let lastNativeResult = -1;
     for (const { index, result } of calls.values()) {
       const keepsCall = !edits.has(index);
@@ -73,30 +73,20 @@ export function planToolHistory(
       } else if (!keepsCall && result !== undefined && !dropsResult) {
         detach(result);
       } else if (keepsCall) {
-        if (firstNativeCall === -1) firstNativeCall = index;
-        if (result !== undefined) lastNativeResult = Math.max(lastNativeResult, result);
+        firstNativeCall = Math.min(firstNativeCall, index);
+        lastNativeResult = Math.max(lastNativeResult, result ?? -1);
       }
     }
 
     // A native batch requires its signed thinking and uninterrupted results.
     // If either changes, replay the surviving pairs as history in the same order.
+    const first = Math.min(firstNativeCall, firstSignedThinking);
     let detachBatch = changedSignedThinking;
-    if (!detachBatch && firstNativeCall !== -1) {
-      const first = firstSignedThinking === -1 ? firstNativeCall : Math.min(firstNativeCall, firstSignedThinking);
-      for (let j = first; j < lastNativeResult; j++) {
-        const row = rows[j];
-        if (rangeSummaries?.has(j)) {
-          detachBatch = true;
-          break;
-        }
-        if (j <= firstNativeCall || edits.get(j) === null) {
-          continue;
-        }
-        if (row.role === "SUMMARY" || (row.message.role === "toolResult" && detached?.has(j))) {
-          detachBatch = true;
-          break;
-        }
-      }
+    for (let j = first; !detachBatch && j < lastNativeResult; j++) {
+      const row = rows[j];
+      const interrupts = row.role === "SUMMARY" || (row.message.role === "toolResult" && detached?.has(j));
+      detachBatch = rangeSummaries?.has(j) === true ||
+        (j > firstNativeCall && interrupts === true && edits.get(j) !== null);
     }
     if (detachBatch) {
       for (const { index, result } of calls.values()) {

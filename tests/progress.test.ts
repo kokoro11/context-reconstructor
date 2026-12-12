@@ -13,12 +13,6 @@ import { Container, getKeybindings, type TUI } from "@earendil-works/pi-tui";
 import { readCheckpoint } from "../extensions/context-reconstructor/checkpoint.ts";
 import { answerText, fixture, LONG_ANSWER, userText } from "./fixture.ts";
 
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => { resolve = done; });
-  return { promise, resolve };
-}
-
 function watchEditor() {
   let input: Parameters<ExtensionUIContext["onTerminalInput"]>[0] | undefined;
   let overlay = false;
@@ -55,120 +49,109 @@ function watchEditor() {
   };
 }
 
-test("a concurrent prompt waits for manual reconstruction and sees the edited history", async () => {
+test("a concurrent prompt waits for manual reconstruction and sees the edited history", async (t) => {
   const editor = watchEditor();
-  const { session, manager, faux, errors } = await fixture(false, undefined, undefined, editor.createUI);
-  const plan = deferred<ReturnType<typeof fauxAssistantMessage>>();
-  const started = deferred<void>();
-  const queued = deferred<void>();
-  try {
-    session.extensionRunner.getUIContext().notify = (message) => {
-      if (message.includes("queued")) queued.resolve();
-    };
-    let outgoing: TranscriptContext | undefined;
-    faux.setResponses([
-      fauxAssistantMessage(LONG_ANSWER),
-      () => { started.resolve(); return plan.promise; },
-      (context) => { outgoing = context; return fauxAssistantMessage("continued"); },
-    ]);
-    await session.prompt("initial request");
-    const firstEntry = manager.getBranch().find((entry) => entry.type === "message" && entry.message.role === "user")!;
-    const idleBorder = editor.border();
-    editor.setDraft("unsent draft");
-    const reconstruction = session.prompt("/reconstruct");
-    await started.promise;
-    assert.match(editor.border(), /^── . Reconstructing context.*Esc to cancel.*─$/);
-    assert.doesNotMatch(editor.above(), /Reconstructing context/);
-    assert.equal(editor.key("x"), undefined);
-    assert.deepEqual(await session.navigateTree(firstEntry.id), { cancelled: true });
-    const next = session.prompt("continue");
-    await queued.promise;
-    assert.equal(outgoing, undefined);
-    assert.equal(manager.buildSessionProjection().messages.at(-1)?.role, "assistant");
-
-    plan.resolve(fauxAssistantMessage("#2 start\n#2 truncate :shortened evidence"));
-    await Promise.all([reconstruction, next]);
-    assert.ok(outgoing);
-    assert.equal(answerText(outgoing), "shortened evidence");
-    assert.equal(userText(outgoing), "initial request\ncontinue");
-    assert.equal(editor.border(), idleBorder);
-    assert.equal(editor.draft(), "unsent draft");
-    assert.equal(editor.listening(), false);
-    assert.deepEqual(errors, []);
-  } finally {
+  const { session, manager, faux } = await fixture(t, false, undefined, { createUI: editor.createUI });
+  const plan = Promise.withResolvers<ReturnType<typeof fauxAssistantMessage>>();
+  const started = Promise.withResolvers<void>();
+  const queued = Promise.withResolvers<void>();
+  t.after(() => {
     plan.resolve(fauxAssistantMessage(""));
-    session.dispose();
-  }
+  });
+  session.extensionRunner.getUIContext().notify = (message) => {
+    if (message.includes("queued")) queued.resolve();
+  };
+  let outgoing: TranscriptContext | undefined;
+  faux.setResponses([
+    fauxAssistantMessage(LONG_ANSWER),
+    () => { started.resolve(); return plan.promise; },
+    (context) => { outgoing = context; return fauxAssistantMessage("continued"); },
+  ]);
+  await session.prompt("initial request");
+  const firstEntry = manager.getBranch().find((entry) => entry.type === "message" && entry.message.role === "user")!;
+  const idleBorder = editor.border();
+  editor.setDraft("unsent draft");
+  const reconstruction = session.prompt("/reconstruct");
+  await started.promise;
+  assert.match(editor.border(), /^── . Reconstructing context.*Esc to cancel.*─$/);
+  assert.doesNotMatch(editor.above(), /Reconstructing context/);
+  assert.equal(editor.key("x"), undefined);
+  assert.deepEqual(await session.navigateTree(firstEntry.id), { cancelled: true });
+  const next = session.prompt("continue");
+  await queued.promise;
+  assert.equal(outgoing, undefined);
+  assert.equal(manager.buildSessionProjection().messages.at(-1)?.role, "assistant");
+
+  plan.resolve(fauxAssistantMessage("#2 start\n#2 truncate :shortened evidence"));
+  await Promise.all([reconstruction, next]);
+  assert.ok(outgoing);
+  assert.equal(answerText(outgoing), "shortened evidence");
+  assert.equal(userText(outgoing), "initial request\ncontinue");
+  assert.equal(editor.border(), idleBorder);
+  assert.equal(editor.draft(), "unsent draft");
+  assert.equal(editor.listening(), false);
 });
 
-test("Escape cancels automatic reconstruction without dropping Pi's queued follow-up", async () => {
+test("Escape cancels automatic reconstruction without dropping Pi's queued follow-up", async (t) => {
   const editor = watchEditor();
-  const { session, manager, faux, chat, errors } = await fixture(true, undefined, undefined, editor.createUI);
-  const plan = deferred<ReturnType<typeof fauxAssistantMessage>>();
-  const started = deferred<void>();
-  try {
-    let outgoing: TranscriptContext | undefined;
-    faux.setResponses([
-      fauxAssistantMessage(LONG_ANSWER),
-      () => { started.resolve(); return plan.promise; },
-      (context) => { outgoing = context; return fauxAssistantMessage("continued"); },
-    ]);
-    const idleBorder = editor.border();
-    const run = session.prompt("initial request");
-    await started.promise;
-    assert.match(editor.border(), /^── . Reconstructing context/);
-    await session.prompt("follow-up request", { streamingBehavior: "followUp" });
-    assert.equal(session.pendingMessageCount, 1);
-    assert.equal(outgoing, undefined);
-    editor.showOverlay(true);
-    assert.equal(editor.key("\x1b"), undefined);
-    editor.showOverlay(false);
-    assert.deepEqual(editor.key("\x1b"), { consume: true });
-    plan.resolve(fauxAssistantMessage("#2 start\n#2 truncate :discarded draft"));
-    await run;
-
-    assert.ok(outgoing);
-    assert.equal(answerText(outgoing), LONG_ANSWER);
-    assert.equal(userText(outgoing), "initial request\nfollow-up request");
-    assert.equal(manager.getBranch().some(readCheckpoint), false);
-    assert.ok(chat.some((line) => line.includes("Reconstruction was cancelled.")));
-    assert.equal(editor.border(), idleBorder);
-    assert.equal(editor.listening(), false);
-    assert.deepEqual(errors, []);
-  } finally {
+  const { session, manager, faux, chat } = await fixture(t, true, undefined, { createUI: editor.createUI });
+  const plan = Promise.withResolvers<ReturnType<typeof fauxAssistantMessage>>();
+  const started = Promise.withResolvers<void>();
+  t.after(() => {
     plan.resolve(fauxAssistantMessage(""));
-    session.dispose();
-  }
+  });
+  let outgoing: TranscriptContext | undefined;
+  faux.setResponses([
+    fauxAssistantMessage(LONG_ANSWER),
+    () => { started.resolve(); return plan.promise; },
+    (context) => { outgoing = context; return fauxAssistantMessage("continued"); },
+  ]);
+  const idleBorder = editor.border();
+  const run = session.prompt("initial request");
+  await started.promise;
+  assert.match(editor.border(), /^── . Reconstructing context/);
+  await session.prompt("follow-up request", { streamingBehavior: "followUp" });
+  assert.equal(session.pendingMessageCount, 1);
+  assert.equal(outgoing, undefined);
+  editor.showOverlay(true);
+  assert.equal(editor.key("\x1b"), undefined);
+  editor.showOverlay(false);
+  assert.deepEqual(editor.key("\x1b"), { consume: true });
+  plan.resolve(fauxAssistantMessage("#2 start\n#2 truncate :discarded draft"));
+  await run;
+
+  assert.ok(outgoing);
+  assert.equal(answerText(outgoing), LONG_ANSWER);
+  assert.equal(userText(outgoing), "initial request\nfollow-up request");
+  assert.equal(manager.getBranch().some(readCheckpoint), false);
+  assert.ok(chat.some((line) => line.includes("Reconstruction was cancelled.")));
+  assert.equal(editor.border(), idleBorder);
+  assert.equal(editor.listening(), false);
 });
 
-test("automatic reconstruction during a request restores Pi's working indicator", async () => {
+test("automatic reconstruction during a request restores Pi's working indicator", async (t) => {
   const editor = watchEditor();
-  const { session, faux, errors } = await fixture(true, undefined, {
+  const { session, faux } = await fixture(t, true, {
     "context-reconstructor": { noMidRunTrigger: false },
-  }, editor.createUI);
-  try {
-    const borders: string[] = [];
-    const idleBorder = editor.border();
-    faux.setResponses([
-      fauxAssistantMessage(LONG_ANSWER),
-      () => {
-        borders.push(editor.border());
-        return fauxAssistantMessage("#2 start\n#2 truncate :shortened evidence");
-      },
-      () => {
-        borders.push(editor.border());
-        return fauxAssistantMessage("continued");
-      },
-    ]);
-    await session.prompt("initial request");
-    await session.prompt("continue");
+  }, { createUI: editor.createUI });
+  const borders: string[] = [];
+  const idleBorder = editor.border();
+  faux.setResponses([
+    fauxAssistantMessage(LONG_ANSWER),
+    () => {
+      borders.push(editor.border());
+      return fauxAssistantMessage("#2 start\n#2 truncate :shortened evidence");
+    },
+    () => {
+      borders.push(editor.border());
+      return fauxAssistantMessage("continued");
+    },
+  ]);
+  await session.prompt("initial request");
+  await session.prompt("continue");
 
-    assert.equal(borders.length, 2);
-    assert.match(borders[0], /^── . Reconstructing context/);
-    assert.match(borders[1], /^── . Working /);
-    assert.equal(editor.border(), idleBorder);
-    assert.deepEqual(errors, []);
-  } finally {
-    session.dispose();
-  }
+  assert.equal(borders.length, 2);
+  assert.match(borders[0], /^── . Reconstructing context/);
+  assert.match(borders[1], /^── . Working /);
+  assert.equal(editor.border(), idleBorder);
 });

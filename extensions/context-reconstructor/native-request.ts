@@ -87,7 +87,6 @@ export function createNativeRequest(pi: ExtensionAPI) {
       expected = last = undefined;
     },
     stop() {
-      expected = last = undefined;
       stop?.();
       stop = undefined;
     },

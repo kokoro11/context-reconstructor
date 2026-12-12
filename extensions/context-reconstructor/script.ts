@@ -1,15 +1,13 @@
 /** Parse Edit-Script into disjoint, protected-prefix-aware instructions. */
 
-type Instruction = {
+interface Instruction {
   from: number;
   to: number;
   line: number;
-} & (
-  | { op: "keep" }
-  | { op: "drop" }
-  | { op: "truncate"; limit: number }
-  | { op: "replace"; text: string; range: boolean }
-);
+  // Same as a resolved edit, plus numeric truncation. No edit means explicit keep.
+  edit?: string | number | null;
+  summary?: string;
+}
 
 interface Script {
   start: number;
@@ -18,8 +16,6 @@ interface Script {
   summary?: string;
   skipped?: string;
 }
-
-type TargetRow = { protected: boolean };
 
 export interface PlanRejection {
   reason: string;
@@ -61,47 +57,7 @@ function decodeQuotedText(literal: string): string {
   return JSON.parse(`"${body}"`) as string;
 }
 
-function parseEdit(match: RegExpExecArray, line: number): Instruction | PlanRejection {
-  const [, first, last, op, text, quoted, digits] = match;
-  const from = Number(first);
-  const to = last === undefined ? from : Number(last);
-  if (op === "keep" || op === "drop") {
-    if (text !== undefined || quoted !== undefined || digits !== undefined) {
-      return formatError(line, `${op} takes no argument after the operation.`);
-    }
-    return { op, from, to, line };
-  }
-  if (text !== undefined || quoted !== undefined) {
-    try {
-      const replacement = text ?? decodeQuotedText(quoted!);
-      return { op: "replace", from, to, line, text: replacement, range: last !== undefined };
-    } catch {
-      return formatError(line, "The quoted replacement contains an invalid escape or control character.");
-    }
-  }
-  if (digits === undefined) {
-    return formatError(line, "truncate requires a nonnegative integer, quoted text, or :text.");
-  }
-  const limit = Number(digits);
-  if (!Number.isSafeInteger(limit)) {
-    return formatError(line, "The truncate limit must be a nonnegative safe integer.");
-  }
-  return { op: "truncate", from, to, line, limit };
-}
-
-// Valid targets never overlap, so each row is checked at most once.
-function allProtected(rows: readonly TargetRow[], from: number, to: number): boolean {
-  for (let i = from; i <= to; i++) {
-    if (!rows[i].protected) {
-      return false;
-    }
-  }
-  return true;
-}
-
-export function parseScript(
-  source: string, rows: readonly TargetRow[],
-): Script | PlanRejection {
+export function parseScript(source: string, rows: readonly { protected: boolean }[]): Script | PlanRejection {
   // Reject the whole draft, even when the marker is in a replacement or summary.
   if (source.includes(REJECT_MARKER)) return { reason: "The model flagged this edit plan for rejection.", retry: true };
   const lines = source.split(/\r?\n/);
@@ -143,12 +99,31 @@ export function parseScript(
     if (START.test(command)) return formatError(i, "The edit plan must have exactly one start line.");
     const match = EDIT.exec(line);
     if (!match) return formatError(i, "Expected a valid keep, drop, truncate, drop_all_think, or summary> instruction.");
-    const instruction = parseEdit(match, i);
-    if ("reason" in instruction) {
-      return instruction;
+    const [, firstIndex, lastIndex, op, text, quoted, digits] = match;
+    const from = Number(firstIndex);
+    const to = Number(lastIndex ?? firstIndex);
+    const instruction: Instruction = { from, to, line: i };
+    if (op !== "truncate") {
+      if (text !== undefined || quoted || digits) {
+        return formatError(i, `${op} takes no argument after the operation.`);
+      }
+      instruction.edit = op === "drop" ? null : undefined;
+    } else if (digits) {
+      instruction.edit = Number(digits);
+      if (!Number.isSafeInteger(instruction.edit)) {
+        return formatError(i, "The truncate limit must be a nonnegative safe integer.");
+      }
+    } else if (text !== undefined || quoted) {
+      try {
+        const body = text ?? decodeQuotedText(quoted);
+        instruction.edit = lastIndex ? null : body;
+        instruction.summary = lastIndex ? body : undefined;
+      } catch {
+        return formatError(i, "The quoted replacement contains an invalid escape or control character.");
+      }
+    } else {
+      return formatError(i, "truncate requires a nonnegative integer, quoted text, or :text.");
     }
-    const [, firstIndex, lastIndex, op] = match;
-    const { from, to } = instruction;
     if (from > to) return formatError(i, `${targetLabel(firstIndex, lastIndex)} starts after it ends.`);
     if (previous && from <= previous.to) {
       return formatError(i, `${targetLabel(firstIndex, lastIndex)} must come after ${targetLabel(previous.from, previous.to)} ` +
@@ -156,7 +131,12 @@ export function parseScript(
     }
     previous = instruction;
     const inBounds = to < rows.length;
-    if (inBounds && op !== "keep" && allProtected(rows, from, to)) {
+    // Targets are disjoint; no row is checked twice.
+    let editable = from;
+    while (inBounds && op !== "keep" && editable <= to && rows[editable].protected) {
+      editable++;
+    }
+    if (editable > to) {
       const reason = from === to ? "the entry is protected" : "every entry in the range is protected";
       (rejected ??= []).push(`Line ${i + 1}: ${targetLabel(firstIndex, lastIndex)} ${op}: ${reason}.`);
       continue;

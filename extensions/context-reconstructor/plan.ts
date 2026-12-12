@@ -35,7 +35,7 @@ function stub(row: Row, bytes: number): string {
   return utf8Prefix(source, bytes) + MARKER;
 }
 
-type ResolvedPlan = HistoryEdits & { warning?: string };
+type ResolvedPlan = HistoryEdits & { warning?: string; dropped: number; summaries: number };
 
 export function resolvePlan(source: string, rows: readonly Row[]): ResolvedPlan | PlanRejection {
   const parsed = parseScript(source, rows);
@@ -44,56 +44,46 @@ export function resolvePlan(source: string, rows: readonly Row[]): ResolvedPlan 
   const changes = new Map<number, Edit>();
   let rangeSummaries: Map<number, string> | undefined;
   let toolTargets: number[] | undefined;
-  let next = start;
-  // Edits and range anchors arrive in row order; tool checks can jump from one exchange to the next.
-  const editRow = (index: number, edit: Edit) => {
-    changes.set(index, edit);
-    const { message, block } = rows[index];
-    if (message.role === "toolResult" || block?.type === "toolCall" ||
-        (block?.type === "thinking" && block.thinkingSignature)) {
-      (toolTargets ??= []).push(index);
-    }
-  };
-  const dropThinkingBefore = (end: number) => {
-    if (dropThinkLimit === undefined) return;
-    for (let i = next; i < end; i++) {
-      const row = rows[i];
-      if (row.role === "THINK" && !row.protected && rowTokens(row) > dropThinkLimit) {
-        editRow(i, null);
+  let dropped = 0;
+  let summaries = Number(summary !== undefined);
+  let next = 0;
+  for (let i = start; i < rows.length; i++) {
+    const instruction = instructions[next];
+    // Without a bulk thinking limit, jump straight to the next target.
+    if (dropThinkLimit === undefined) {
+      if (!instruction) {
+        break;
       }
+      i = Math.max(i, instruction.from);
     }
-  };
-  for (const instruction of instructions) {
-    const { op, from, to } = instruction;
-    // Apply the bulk limit between explicit ranges. Keep and text replacements
-    // take precedence; numeric truncation can lower the limit for its own range.
-    dropThinkingBefore(from);
-    next = to + 1;
-    if (op === "keep") continue;
-    for (let i = from; i <= to; i++) {
-      const row = rows[i];
-      if (row.protected) continue;
-      if (op === "drop") {
-        editRow(i, null);
-      } else if (op === "replace") {
-        editRow(i, instruction.range ? null : instruction.text);
-      } else if (row.role === "THINK") {
-        if (rowTokens(row) > Math.min(instruction.limit, dropThinkLimit ?? Infinity)) {
-          editRow(i, null);
+    const row = rows[i];
+    const { role, message, block } = row;
+    const end = instruction?.to === i;
+    const insert = end ? instruction.summary : undefined;
+    next += Number(end);
+    if (insert !== undefined) {
+      (rangeSummaries ??= new Map()).set(i, insert);
+      summaries++;
+    }
+    let edit = instruction && i >= instruction.from ? instruction.edit : role === "THINK" ? dropThinkLimit : undefined;
+    if (!row.protected && edit !== undefined) {
+      if (typeof edit === "number") {
+        if (role === "THINK" && rowTokens(row) <= Math.min(edit, dropThinkLimit ?? Infinity)) {
+          continue;
         }
-      } else {
-        editRow(i, stub(row, instruction.limit));
+        edit = role === "THINK" ? null : stub(row, edit);
       }
+      changes.set(i, edit);
+      dropped += Number(edit === null);
+      summaries += Number(role === "SUMMARY" && edit !== null);
+    } else if (insert === undefined) {
+      continue;
     }
-    if (op === "replace" && instruction.range) {
-      const anchor = rows[to];
-      (rangeSummaries ??= new Map()).set(to, instruction.text);
-      if (anchor.message.role === "assistant" || anchor.message.role === "toolResult" || anchor.role === "SYSTEM") {
-        (toolTargets ??= []).push(to);
-      }
+    if (message.role === "toolResult" || block?.type === "toolCall" || (block?.type === "thinking" && block.thinkingSignature) ||
+        (insert !== undefined && (message.role === "assistant" || role === "SYSTEM"))) {
+      (toolTargets ??= []).push(i);
     }
   }
-  dropThinkingBefore(rows.length);
 
   if (!changes.size && !summary) {
     return skipped ? { reason: skipped, retry: true } : { reason: "The model chose to keep all entries." };
@@ -102,7 +92,7 @@ export function resolvePlan(source: string, rows: readonly Row[]): ResolvedPlan 
   if (detached && "reason" in detached) {
     return detached;
   }
-  return { changes, summary, rangeSummaries, detached, warning: skipped };
+  return { changes, summary, rangeSummaries, detached, warning: skipped, dropped, summaries };
 }
 
 export function evaluatePlan(
@@ -118,17 +108,9 @@ export function evaluatePlan(
     return { reason: "The edit plan would not reduce the context size.", retry: true };
   }
 
-  let dropped = 0;
-  let summaries = (plan.rangeSummaries?.size ?? 0) + Number(plan.summary !== undefined);
-  for (const [index, edit] of plan.changes) {
-    if (edit === null) {
-      dropped++;
-    } else if (rows[index].role === "SUMMARY") {
-      summaries++;
-    }
-  }
+  const { warning, dropped, summaries } = plan;
   return checkpoint(messages, {
-    script, warning: plan.warning, dropped, summaries,
+    script, warning, dropped, summaries,
     kept: rows.length - plan.changes.size, truncated: plan.changes.size - dropped,
     tokensBefore, tokensAfter, cacheHitRate: cacheRead / tokensBefore,
   });

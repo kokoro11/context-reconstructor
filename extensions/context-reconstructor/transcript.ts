@@ -14,7 +14,6 @@ const DETAILS = {
   reply: { label: "Model reply", hint: "to view reply" },
 } as const;
 export type CardDetail = { kind: keyof typeof DETAILS; text: string };
-export type ReconstructionOutcome = { status: "cancelled" | "failed"; reason: string; detail?: CardDetail };
 type Notice = { text: string; tone: Tone; detail?: CardDetail };
 
 function card(
@@ -88,17 +87,7 @@ export function registerTranscript(pi: ExtensionAPI) {
     return card(options, theme, `${status}: ${reconstructionStats(record)}.${cache}`, "customMessageText", detail, record.warning);
   });
 
-  const notice = (text: string, tone: Tone = "info", detail?: CardDetail): void => {
+  return function notice(text: string, tone: Tone = "info", detail?: CardDetail): void {
     pi.appendEntry<Notice>(NOTICE_TYPE, { text, tone, detail });
-  };
-  return {
-    notice,
-    retry(attempt: number, maxAttempts: number, reason: string, detail?: CardDetail) {
-      notice(`Attempt ${attempt}/${maxAttempts} rejected: ${reason}`, "error", detail);
-    },
-    finish({ status, reason, detail }: ReconstructionOutcome) {
-      if (status === "failed") notice(`Reconstruction failed: ${reason}`, "error", detail);
-      else notice(reason, "info", detail);
-    },
   };
 }

@@ -54,7 +54,7 @@ function anthropicReply(id: string, model: string, text: string, cacheRead = 0):
   return sse(events);
 }
 
-test("Anthropic planning keeps the serialized prefix and its cache marker, even after a late context change", async () => {
+test("Anthropic planning keeps the serialized prefix and its cache marker, even after a late context change", async (t) => {
   const bodies: AnthropicBody[] = [];
   const catalog = anthropicProvider();
   const base = catalog.getModels().find((model) => model.id === "claude-opus-4-7")!;
@@ -66,7 +66,7 @@ test("Anthropic planning keeps the serialized prefix and its cache marker, even 
     return anthropicReply(`local-${bodies.length}`, model.id, response, bodies.length === 1 ? 0 : 1150);
   };
   const provider = providerWithFetch(model, anthropic.streamSimple, fetch);
-  const { session, errors, chat } = await fixture(false, undefined, undefined, undefined, {
+  const { session, chat } = await fixture(t, false, undefined, {
     provider, model, extensions: [(pi) => {
       pi.on("context_with_system", ({ messages }) => {
         const [system, ...rest] = messages;
@@ -76,35 +76,30 @@ test("Anthropic planning keeps the serialized prefix and its cache marker, even 
       pi.on("before_provider_request", ({ payload }) => ({ ...(payload as object), metadata: { user_id: "native-hook" } }));
     }],
   });
-  try {
-    session.setActiveToolsByName(["read", "bash"]);
-    session.setThinkingLevel("high");
-    await session.prompt("Inspect the evidence.");
-    assert.equal(session.getContextUsage()?.tokens, 1832);
-    await session.prompt("/reconstruct");
-    assert.equal(bodies.length, 2);
-    const [{ messages: main, thread, ...mainSettings }, { messages: planning, ...planningSettings }] = bodies;
-    assert.equal(thread?.type, "create");
-    assert.equal(bodies[1].thread, undefined);
-    assert.deepEqual(planningSettings, mainSettings);
-    assert.deepEqual(planningSettings.tools.map((tool) => tool.name), ["read", "bash"]);
-    assert.ok(planningSettings.thinking);
-    assert.match(JSON.stringify(planningSettings), /Late system instructions\./);
-    assert.match(JSON.stringify(planningSettings), /native-hook/);
-    assert.ok(main.at(-1)?.content.at(-1)?.cache_control);
-    assert.deepEqual(planning.slice(0, main.length), main);
-    assert.equal(planning.at(-2)?.role, "assistant");
-    assert.equal(planning.at(-2)?.content[0].text, "Evidence only.");
-    assert.match(planning.at(-1)?.content[0].text ?? "", /Compaction Hint:/);
-    assert.equal(planning.at(-1)?.content[0].cache_control, undefined);
-    assert.match(chat.at(-1) ?? "", /Context reconstructed:.*compressed\.\s+\(CH62\.8%\)/s);
-    assert.deepEqual(errors, []);
-  } finally {
-    session.dispose();
-  }
+  session.setActiveToolsByName(["read", "bash"]);
+  session.setThinkingLevel("high");
+  await session.prompt("Inspect the evidence.");
+  assert.equal(session.getContextUsage()?.tokens, 1832);
+  await session.prompt("/reconstruct");
+  assert.equal(bodies.length, 2);
+  const [{ messages: main, thread, ...mainSettings }, { messages: planning, ...planningSettings }] = bodies;
+  assert.equal(thread?.type, "create");
+  assert.equal(bodies[1].thread, undefined);
+  assert.deepEqual(planningSettings, mainSettings);
+  assert.deepEqual(planningSettings.tools.map((tool) => tool.name), ["read", "bash"]);
+  assert.ok(planningSettings.thinking);
+  assert.match(JSON.stringify(planningSettings), /Late system instructions\./);
+  assert.match(JSON.stringify(planningSettings), /native-hook/);
+  assert.ok(main.at(-1)?.content.at(-1)?.cache_control);
+  assert.deepEqual(planning.slice(0, main.length), main);
+  assert.equal(planning.at(-2)?.role, "assistant");
+  assert.equal(planning.at(-2)?.content[0].text, "Evidence only.");
+  assert.match(planning.at(-1)?.content[0].text ?? "", /Compaction Hint:/);
+  assert.equal(planning.at(-1)?.content[0].cache_control, undefined);
+  assert.match(chat.at(-1) ?? "", /Context reconstructed:.*compressed\.\s+\(CH62\.8%\)/s);
 });
 
-test("OpenAI Responses planning keeps the request key and native input prefix", async () => {
+test("OpenAI Responses planning keeps the request key and native input prefix", async (t) => {
   const catalog = openaiProvider();
   const base = catalog.getModels().find((model) => model.id === "gpt-5.4")!;
   assert.ok(hasApi(base, "openai-responses"));
@@ -124,25 +119,20 @@ test("OpenAI Responses planning keeps the request key and native input prefix", 
     return sse(events);
   };
   const provider = providerWithFetch(model, responses.streamSimple, fetch);
-  const { session, manager, errors, chat } = await fixture(false, undefined, undefined, undefined, { provider, model });
-  try {
-    session.setActiveToolsByName(["read"]);
-    session.setThinkingLevel("high");
-    await session.prompt("Inspect the evidence.");
-    await session.prompt("/reconstruct");
-    assert.equal(bodies.length, 2);
-    const [{ input: main, ...mainSettings }, { input: planning, ...planningSettings }] = bodies;
-    assert.equal(planningSettings.prompt_cache_key, manager.getSessionId());
-    assert.deepEqual(planningSettings, mainSettings);
-    assert.equal(planningSettings.reasoning.effort, "high");
-    assert.deepEqual(planningSettings.tools.map((tool) => tool.name), ["read"]);
-    assert.deepEqual(planning.slice(0, main.length), main);
-    assert.equal(planning.length, main.length + 2);
-    assert.match(JSON.stringify(planning.at(-2)), /Evidence only\./);
-    assert.match(JSON.stringify(planning.at(-1)), /Compaction Hint:/);
-    assert.match(chat.at(-1) ?? "", /Context reconstructed:.*compressed\.\s+\(CH0\.0%\)/s);
-    assert.deepEqual(errors, []);
-  } finally {
-    session.dispose();
-  }
+  const { session, manager, chat } = await fixture(t, false, undefined, { provider, model });
+  session.setActiveToolsByName(["read"]);
+  session.setThinkingLevel("high");
+  await session.prompt("Inspect the evidence.");
+  await session.prompt("/reconstruct");
+  assert.equal(bodies.length, 2);
+  const [{ input: main, ...mainSettings }, { input: planning, ...planningSettings }] = bodies;
+  assert.equal(planningSettings.prompt_cache_key, manager.getSessionId());
+  assert.deepEqual(planningSettings, mainSettings);
+  assert.equal(planningSettings.reasoning.effort, "high");
+  assert.deepEqual(planningSettings.tools.map((tool) => tool.name), ["read"]);
+  assert.deepEqual(planning.slice(0, main.length), main);
+  assert.equal(planning.length, main.length + 2);
+  assert.match(JSON.stringify(planning.at(-2)), /Evidence only\./);
+  assert.match(JSON.stringify(planning.at(-1)), /Compaction Hint:/);
+  assert.match(chat.at(-1) ?? "", /Context reconstructed:.*compressed\.\s+\(CH0\.0%\)/s);
 });

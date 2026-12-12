@@ -10,7 +10,7 @@ const hosts = new WeakMap<Manager, AgentSession>();
 const enabled = new WeakSet<object>();
 let installed = false;
 
-export function readSessionMessages(view: SessionProjection): SessionProjection {
+function readSessionMessages(view: SessionProjection): SessionProjection {
   const head = view.entries[0];
   const saved = readCheckpoint(head?.sourceEntry);
   if (saved) {
@@ -57,7 +57,7 @@ export function captureSessions(): void {
 }
 
 export function bindSessionContext(
-  manager: Manager, before: (signal?: AbortSignal) => Promise<void> | undefined,
+  manager: Manager, before: (signal?: AbortSignal) => Promise<unknown> | undefined,
   observe: (messages: AgentMessage[]) => void, onDispose: () => void,
 ) {
   const host = hosts.get(manager);

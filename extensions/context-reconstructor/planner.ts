@@ -3,10 +3,10 @@
 import { contentText, normalizeContext, retryAssistantCall, type AssistantMessage, type TranscriptContext } from "@earendil-works/pi-ai";
 import type { ExtensionContext, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { editGuide } from "./guidance.ts";
-import { rowImageCount, rowPreviewHead, rowTokens, type Row } from "./history.ts";
+import { rowHead, rowImageCount, rowTokens, type Row } from "./history.ts";
 import { jsonLength, memoizeJsonLength } from "./json-shape.ts";
 import { utf8Prefix } from "./prefix.ts";
-import { planningOptions, type PlannerModel, type PlanningSource } from "./request-context.ts";
+import { planningOptions, type PlanningSource } from "./request-context.ts";
 import { extractTextScript, type PlanRejection } from "./script.ts";
 import { messageTokens } from "./token-size.ts";
 
@@ -14,16 +14,11 @@ const MAX_PREVIEW_BYTES = 128;
 export const MAX_PLAN_ATTEMPTS = 3;
 export const PLAN_WINDOW_ERROR = "The conversation and its edit index exceed the model's context window.";
 
-type PlanResponse = { response: AssistantMessage; script: string } |
-  (PlanRejection & { response?: AssistantMessage; draft?: string; failed?: true });
+type PlanResponse = { response: AssistantMessage } & ({ script: string } | (PlanRejection & { draft?: string }));
 export type PreviousAttempt = { reason: string; draft?: string };
 export type PlanPrompt = {
   request: TranscriptContext; guide?: string; input: string; hint: string; maxTokens: number; conversationLength: number;
 };
-
-function outputBudget(model: PlannerModel): number {
-  return Math.min(4096, model.maxTokens, Math.floor(model.contextWindow / 4));
-}
 
 function shortestPreview(text: string): string {
   // A colon costs one byte with no escapes. Use quotes when raw text would
@@ -84,7 +79,7 @@ function prepareCompressionHint(rows: readonly Row[], size: typeof jsonLength) {
     for (let i = 1; i < rows.length; i++) {
       const row = rows[i];
       if (row.role === "SYSTEM") continue;
-      const source = rowPreviewHead(row, limit + 1);
+      const source = rowHead(row, limit + 1, true);
       if (row.role === "THINK" && !source) continue;
       const head = utf8Prefix(source, limit);
       const ellipsis = room >= 4 && head.length < source.length ? "..." : "";
@@ -116,7 +111,7 @@ export function preparePlan(
     if (message.role !== "system") conversationLength++;
     conversationTokens += messageTokens(message, size);
   }
-  const maxTokens = outputBudget(model);
+  const maxTokens = Math.min(4096, model.maxTokens, Math.floor(model.contextWindow / 4));
 
   const guide = editGuide(summaryGuide);
   const systemPrompt = prefixMode ? undefined : guide;
@@ -154,20 +149,14 @@ export async function requestScript(
 ): Promise<PlanResponse> {
   const { request, input, maxTokens } = prompt;
   const options = planningOptions(ctx, settings, signal, source, input, maxTokens);
-  let response: AssistantMessage;
-  try {
-    response = await retryAssistantCall(
-      () => ctx.modelRegistry.streamSimple(source.model, request, options).result(),
-      settings.getRetrySettings(), signal,
-    );
-  } catch (error) {
-    signal.throwIfAborted();
-    return { reason: error instanceof Error ? error.message : String(error), failed: true };
-  }
+  const response = await retryAssistantCall(
+    () => ctx.modelRegistry.streamSimple(source.model, request, options).result(),
+    settings.getRetrySettings(), signal,
+  );
   signal.throwIfAborted();
 
   if (response.stopReason === "error") {
-    return { response, reason: response.errorMessage ?? "The model could not plan reconstruction.", failed: true };
+    return { response, reason: response.errorMessage ?? "The model could not plan reconstruction." };
   }
   const script = extractTextScript(contentText(response.content, ""));
   if (response.stopReason !== "stop") {

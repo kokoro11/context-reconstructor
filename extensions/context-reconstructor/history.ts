@@ -1,9 +1,9 @@
 /** Index Pi messages and render the edits for one reconstruction. */
 
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import type { AssistantMessage, TextContent, ToolResultMessage } from "@earendil-works/pi-ai";
+import type { AssistantMessage, TextContent } from "@earendil-works/pi-ai";
 import {
-  calculateContextTokens, sessionEntryToContextMessages, type ExtensionContext, type SessionProjection,
+  calculateContextTokens, sessionEntryToContextMessages, type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { readCheckpoint, RECORD_TYPE } from "./checkpoint.ts";
 import { historyLabel, labelHistory, type HistoryLabel } from "./history-labels.ts";
@@ -24,7 +24,6 @@ export interface Row {
   reasoningTokens?: number;
 }
 
-const REDACTED_PLACEHOLDER = "[Reasoning redacted]";
 const SYSTEM_PLACEHOLDER = { role: "system", content: "", timestamp: 0 } as const;
 
 const ROLES = {
@@ -64,34 +63,19 @@ export function sessionTokens(
     } else if (entry.type !== "custom_message" && entry.type !== "branch_summary") {
       continue;
     }
-    const added = sessionEntryToContextMessages(entry);
-    for (let i = 0; i < added.length; i++) {
-      trailing += messageTokens(added[i]);
-    }
+    trailing += estimateHistoryTokens(sessionEntryToContextMessages(entry));
   }
   return trailing;
 }
 
-function onlyThinkingIndex(content: readonly AssistantBlock[]): number {
-  let index = -1;
-  for (let i = 0; i < content.length; i++) {
-    if (content[i].type !== "thinking") continue;
-    if (index !== -1) return -1;
-    index = i;
-  }
-  return index;
-}
+const isThinking = (block: AssistantBlock) => block.type === "thinking";
 
-export type HistoryProjection = Pick<SessionProjection, "entries" | "messages">;
-
-export function indexHistory({ messages }: Pick<HistoryProjection, "messages">, selectors?: ReadonlySet<string>): Row[] {
+export function indexHistory(messages: readonly AgentMessage[], selectors?: ReadonlySet<string>): Row[] {
   const rows: Row[] = [];
   const add = (role: Role, message: AgentMessage, block?: AssistantBlock, reasoningTokens?: number) => {
     const label = historyLabel(block ?? message);
-    const row: Row = { role: label?.role ?? role, protected: role === "SYSTEM", message, block, label, reasoningTokens };
-    if (!row.protected && selectors?.size) {
-      row.protected = matchesSelector(row, selectors);
-    }
+    const row: Row = { role: label?.role ?? role, protected: false, message, block, label, reasoningTokens };
+    row.protected = role === "SYSTEM" || (!!selectors?.size && matchesSelector(row, selectors));
     rows.push(row);
   };
   if (messages[0]?.role !== "system") {
@@ -101,12 +85,13 @@ export function indexHistory({ messages }: Pick<HistoryProjection, "messages">, 
     const message = messages[i];
     if (message.role === "bashExecution" && message.excludeFromContext) continue;
     if (message.role === "assistant" && message.content.length) {
-      const reasoning = message.usage.reasoning;
-      const thinkingIndex = reasoning === undefined ? -1 : onlyThinkingIndex(message.content);
-      for (let j = 0; j < message.content.length; j++) {
-        const block = message.content[j];
+      const { content, usage } = message;
+      const first = usage.reasoning === undefined ? -1 : content.findIndex(isThinking);
+      const reasoning = first >= 0 && first === content.findLastIndex(isThinking) ? usage.reasoning : undefined;
+      for (let j = 0; j < content.length; j++) {
+        const block = content[j];
         const role = block.type === "thinking" ? "THINK" : block.type === "toolCall" ? "TOOLCALL" : "ASSISTANT";
-        add(role, message, block, j === thinkingIndex ? reasoning : undefined);
+        add(role, message, block, j === first ? reasoning : undefined);
       }
     } else {
       add(ROLES[message.role], message);
@@ -124,14 +109,11 @@ function toolName(row: Row): string | undefined {
 
 function matchesSelector(row: Row, selectors: ReadonlySet<string>): boolean {
   const { role, message } = row;
-  if (selectors.has(role)) {
-    return true;
-  }
   if (role === "ASSISTANT" && message.role === "assistant") {
-    return selectors.has(message.stopReason === "stop" ? "ASSISTANT:end" : "ASSISTANT:mid");
+    return selectors.has(role) || selectors.has(message.stopReason === "stop" ? "ASSISTANT:end" : "ASSISTANT:mid");
   }
-  return (role === "TOOLCALL" || role === "TOOLRESULT") &&
-    (selectors.has("TOOL") || selectors.has(`TOOL:${toolName(row)}`));
+  return selectors.has(role) || ((role === "TOOLCALL" || role === "TOOLRESULT") &&
+    (selectors.has("TOOL") || selectors.has(`TOOL:${toolName(row)}`)));
 }
 
 function contentHead(content: string | readonly (TextContent | { type: "image" })[], limit: number): string {
@@ -147,9 +129,8 @@ function contentHead(content: string | readonly (TextContent | { type: "image" }
 }
 
 function thinkingText(block: ThinkingBlock): string {
-  // Pi's Anthropic and Bedrock adapters use this marker for opaque payloads.
-  // Bedrock can also supply text in the same block. Keep that text for the preview.
-  return block.redacted ? block.thinking.replace(REDACTED_PLACEHOLDER, "").trim() : block.thinking;
+  // Bedrock may include readable text alongside the opaque reasoning marker.
+  return block.redacted ? block.thinking.replace("[Reasoning redacted]", "").trim() : block.thinking;
 }
 
 function unwrap(text: string, limit: number): string {
@@ -158,7 +139,11 @@ function unwrap(text: string, limit: number): string {
   return text.slice(start, Math.min(end < start ? text.length : end, start + limit));
 }
 
-export function rowHead(row: Row, limit: number): string {
+export function rowHead(row: Row, limit: number, preview = false): string {
+  if (preview && row.role === "TOOLCALL") {
+    const prefix = `${toolName(row)} `.slice(0, limit);
+    return prefix + rowHead(row, limit - prefix.length);
+  }
   const { block, message } = row;
   if (block?.type === "text") return row.label ? unwrap(block.text, limit) : block.text.slice(0, limit);
   if (block?.type === "thinking") return thinkingText(block).slice(0, limit);
@@ -181,14 +166,6 @@ export function rowHead(row: Row, limit: number): string {
       return unwrap(contentHead(message.content, start + limit + "</context_message>".length + 1), limit);
     }
   }
-}
-
-export function rowPreviewHead(row: Row, limit: number): string {
-  if (row.role === "TOOLCALL") {
-    const prefix = `${toolName(row)} `.slice(0, limit);
-    return prefix + rowHead(row, limit - prefix.length);
-  }
-  return rowHead(row, limit);
 }
 
 export function rowImageCount({ message }: Row): number {
@@ -239,23 +216,21 @@ function renderBlock(row: Row, text: string): AssistantBlock {
   return { type: "text", text };
 }
 
-function replayResult(tool: string, content: string | ToolResultMessage["content"], timestamp: number): AgentMessage {
-  return labelHistory({
-    role: "custom", customType: RECORD_TYPE, display: false, timestamp, content: toolResultHistory(tool, content),
-  }, { role: "TOOLRESULT", tool });
-}
-
 function renderMessage(row: Row, text: string | undefined, detached: boolean, calls: ReadonlySet<string>): AgentMessage {
   const { message, role } = row;
   const { timestamp } = message;
-  if (message.role === "toolResult" && (detached || (text !== undefined && !calls.has(message.toolCallId)))) {
-    return replayResult(message.toolName, text ?? message.content, timestamp);
+  if (role === "TOOLRESULT" && (detached || text !== undefined)) {
+    if (text !== undefined && message.role === "toolResult" && !detached && calls.has(message.toolCallId)) {
+      return { ...message, content: [{ type: "text", text }] };
+    }
+    const tool = toolName(row)!;
+    const body = message.role === "toolResult" ? text ?? message.content : text!;
+    return labelHistory({
+      role: "custom", customType: RECORD_TYPE, display: false, timestamp, content: toolResultHistory(tool, body),
+    }, { role: "TOOLRESULT", tool });
   }
   if (text === undefined) {
     return message;
-  }
-  if (row.label?.role === "TOOLRESULT") {
-    return replayResult(row.label.tool, text, timestamp);
   }
   if (role === "SUMMARY") {
     return summaryMessage(text, timestamp);
@@ -263,7 +238,7 @@ function renderMessage(row: Row, text: string | undefined, detached: boolean, ca
   if (message.role === "user" || message.role === "custom") {
     return { ...message, content: text };
   }
-  if (message.role === "assistant" || message.role === "toolResult") {
+  if (message.role === "assistant") {
     return { ...message, content: [{ type: "text", text }] };
   }
   return labelHistory({
