@@ -2,8 +2,6 @@
 
 import { REJECT_MARKER } from "./script.ts";
 
-export const MAX_PREVIEW_BYTES = 128;
-
 const DEFAULT_SUMMARY_GUIDE = `Write a concise checkpoint for the next model. Record useful information from the edited entries that would otherwise be lost. Carry forward still-relevant facts when replacing an earlier summary. Use only facts supported by the index, and skip details already present in retained entries.
 
 For longer summaries, use the relevant parts of Pi's checkpoint structure:

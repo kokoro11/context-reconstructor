@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { fauxAssistantMessage, fauxProvider, fauxText, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { convertToLlm, SessionManager } from "@earendil-works/pi-coding-agent";
 import { checkpoint } from "../extensions/context-reconstructor/checkpoint.ts";
-import { indexHistory, renderHistory, type Row } from "../extensions/context-reconstructor/history.ts";
+import { indexHistory, renderHistory, type HistoryEdits, type Row } from "../extensions/context-reconstructor/history.ts";
 import { readSessionMessages } from "../extensions/context-reconstructor/session-context.ts";
 import { resolvePlan } from "../extensions/context-reconstructor/plan.ts";
 import { compressionHint, preparePlan } from "../extensions/context-reconstructor/planner.ts";
@@ -30,22 +30,20 @@ function view(session: SessionManager) {
   return readSessionMessages(session.buildSessionProjection());
 }
 
-function saveEdits(session: SessionManager, draft: ReturnType<typeof resolveEdits>) {
-  const data = checkpoint(renderHistory(indexHistory(view(session)), {
-    changes: new Map(draft.edits), summary: draft.summary,
-    rangeSummaries: draft.rangeSummaries && new Map(draft.rangeSummaries),
-    detached: draft.detached && new Set(draft.detached),
-  }), {
+function saveEdits(session: SessionManager, rows: readonly Row[], edits: HistoryEdits) {
+  const data = checkpoint(renderHistory(rows, edits), {
     script: "", kept: 0, dropped: 0, truncated: 0, summaries: 0, tokensBefore: 100, tokensAfter: 10,
   });
   session.appendCompaction("", null, data.result.tokensBefore, data);
+  return view(session);
 }
 
 function resolveEdits(script: string, rows: readonly Row[]) {
   const result = resolvePlan(script, rows);
-  if ("reason" in result) assert.fail(result.reason);
-  const { changes, summary, rangeSummaries, detached } = result.options;
-  return { edits: [...changes], summary, rangeSummaries: rangeSummaries && [...rangeSummaries], detached, warning: result.warning };
+  if ("reason" in result) {
+    assert.fail(result.reason);
+  }
+  return result;
 }
 
 test("the compaction hint uses the shortest single-line literal for each preview", () => {
@@ -97,10 +95,9 @@ test("the hint counts current images separately from text previews", () => {
   assert.match(hint, /^#4 USER \[\d+ tok\] :\[image\] is plain text\.$/m);
 
   const plan = resolveEdits("#1 start\n#1 truncate 8\n#3 truncate :The result was reviewed.", rows);
-  saveEdits(session, plan);
-  const updated = indexHistory(view(session));
-  assert.doesNotMatch(compressionHint(updated, 1024) ?? "", /\[\d+ images\]/);
-  const [user, , result] = renderHistory(updated);
+  const updated = saveEdits(session, rows, plan);
+  assert.doesNotMatch(compressionHint(indexHistory(updated), 1024) ?? "", /\[\d+ images\]/);
+  const [user, , result] = updated.messages;
   assert.equal(user.role, "user");
   assert.equal(user.content, "Caption....[TRUNCATED]");
   assert.equal(result.role, "toolResult");
@@ -150,8 +147,9 @@ test("a long rejected draft shortens the hint previews without renumbering the r
 test("renders a prefix, paired stubs, literal replacements, and a multiline tail summary", () => {
   const session = history();
   const original = session.getLeafId()!;
-  const { messages } = view(session);
-  const rows = indexHistory(view(session))!;
+  const before = view(session);
+  const { messages } = before;
+  const rows = indexHistory(before);
   assert.deepEqual(rows.map((row) => row.role), [
     "SYSTEM", "USER", "THINK", "TOOLCALL", "TOOLRESULT", "ASSISTANT", "USER",
   ]);
@@ -159,9 +157,8 @@ test("renders a prefix, paired stubs, literal replacements, and a multiline tail
     "#3 start", "#1~2 drop", "#3~4 truncate 128", '#5 truncate :answer "ok"\\nnext',
     "#6 keep", "summary>", "first line", "second line",
   ].join("\n");
-  saveEdits(session, resolveEdits(script, rows));
-  const updated = indexHistory(view(session))!;
-  const rendered = renderHistory(updated);
+  const updated = saveEdits(session, rows, resolveEdits(script, rows));
+  const rendered = updated.messages;
   assert.equal(rendered[0], messages[0]);
   assert.equal(rendered[1], messages[1]);
   assert.equal(rendered[2].role, "assistant");
@@ -179,7 +176,7 @@ test("renders a prefix, paired stubs, literal replacements, and a multiline tail
   assert.equal(rendered[6].role, "user");
   assert.deepEqual(rendered[6].content,
     [fauxText('<context_message role="summary">\nfirst line\nsecond line\n</context_message>')]);
-  assert.match(compressionHint(updated, 1024) ?? "", /^#3 TOOLCALL \[\d+ tok\] :example \{"input":"/m);
+  assert.match(compressionHint(indexHistory(updated), 1024) ?? "", /^#3 TOOLCALL \[\d+ tok\] :example \{"input":"/m);
   session.branch(original);
   assert.deepEqual(view(session).messages, messages);
 });
@@ -191,7 +188,7 @@ test("replacing a Bash entry sends its indexed role and replacement as history",
   });
   const rows = indexHistory(view(session));
   const plan = resolveEdits("#1 start\n#1 truncate :The checks passed.", rows);
-  const [message] = renderHistory(rows, { changes: new Map(plan.edits) });
+  const [message] = renderHistory(rows, plan);
   assert.equal(message.role, "custom");
   assert.equal(message.content, '<context_message role="bash">\nThe checks passed.\n</context_message>');
 });
@@ -202,16 +199,16 @@ test("a numeric truncation keeps that many UTF-8 bytes from each indexed entry",
   session.appendMessage(fauxAssistantMessage("x" + "🦉".repeat(300)));
   const rows = indexHistory(view(session));
   const record = resolveEdits("#1 start\n#1~2 truncate 1000", rows);
-  const rendered = renderHistory(rows, { changes: new Map(record.edits) });
+  const updated = saveEdits(session, rows, record);
+  const rendered = updated.messages;
   assert.equal(rendered[0].role, "user");
   assert.equal(rendered[1].role, "assistant");
   assert.equal(rendered[0].content, "a".repeat(1000) + "...[TRUNCATED]");
   assert.deepEqual(rendered[1].content, [{ type: "text", text: "x" + "🦉".repeat(249) + "...[TRUNCATED]" }]);
 
-  saveEdits(session, record);
-  const after = indexHistory(view(session));
+  const after = indexHistory(updated);
   const again = resolveEdits("#1 start\n#1 truncate 1004\n#2 truncate 0", after);
-  const rerendered = renderHistory(after, { changes: new Map(again.edits) });
+  const rerendered = renderHistory(after, again);
   assert.equal(rerendered[0].role, "user");
   assert.equal(rerendered[1].role, "assistant");
   assert.equal(rerendered[0].content, rendered[0].content);
@@ -226,7 +223,7 @@ test("numeric tool truncation shortens string values while keeping nested JSON w
   })));
   const rows = indexHistory(view(session));
   const record = resolveEdits("#1 start\n#1 truncate 145", rows);
-  const text = record.edits[0][1]!.text;
+  const text = record.changes.get(1)!;
   const body = JSON.parse(text);
   assert.ok(Buffer.byteLength(text, "utf8") <= 145);
   const nested = body.files[0].text;
@@ -246,8 +243,8 @@ test("numeric tool truncation falls back to a byte prefix only if the JSON struc
   const session = SessionManager.inMemory(process.cwd());
   session.appendMessage(fauxAssistantMessage(fauxToolCall("example", { "🦉": "a long value" })));
   const rows = indexHistory(view(session));
-  assert.equal(resolveEdits("#1 start\n#1 truncate 11", rows).edits[0][1]?.text, '{"🦉":""}');
-  assert.equal(resolveEdits("#1 start\n#1 truncate 6", rows).edits[0][1]?.text, '{"🦉...[TRUNCATED]');
+  assert.equal(resolveEdits("#1 start\n#1 truncate 11", rows).changes.get(1), '{"🦉":""}');
+  assert.equal(resolveEdits("#1 start\n#1 truncate 6", rows).changes.get(1), '{"🦉...[TRUNCATED]');
 });
 
 test("truncating saved JSON again uses the saved values instead of restoring the original arguments", () => {
@@ -255,12 +252,10 @@ test("truncating saved JSON again uses the saved values instead of restoring the
   session.appendMessage(fauxAssistantMessage(fauxToolCall("example", { text: "evidence".repeat(100), path: "file.txt" })));
   const rows = indexHistory(view(session));
   const record = resolveEdits("#1 start\n#1 truncate 48", rows);
-  const original = record.edits[0][1]!.text;
-  saveEdits(session, record);
-
-  const saved = indexHistory(view(session));
+  const original = record.changes.get(1)!;
+  const saved = indexHistory(saveEdits(session, rows, record));
   const again = resolveEdits("#1 start\n#1 truncate 100", saved);
-  assert.equal(again.edits[0][1]?.text, original);
+  assert.equal(again.changes.get(1), original);
   assert.equal(JSON.parse(original).path, "file.txt");
 });
 
@@ -275,13 +270,13 @@ test("numeric truncation keeps whole THINK blocks up to the specified token limi
   ]));
   const rows = indexHistory(view(session));
   const plan = resolveEdits("#1 start\n#1~2 truncate 128\n#3~5 truncate 3", rows);
-  const [rendered] = renderHistory(rows, { changes: new Map(plan.edits) });
+  const [rendered] = renderHistory(rows, plan);
   assert.equal(rendered.role, "assistant");
   assert.deepEqual(rendered.content, [
     rows[1].block, rows[3].block, fauxText("vis...[TRUNCATED]"),
   ]);
   assert.equal(rendered.content[0], rows[1].block);
-  assert.deepEqual(resolveEdits("#1 start\n#1 truncate 127", rows).edits, [[rows[1].key, null]]);
+  assert.deepEqual(resolveEdits("#1 start\n#1 truncate 127", rows).changes, new Map([[1, null]]));
 });
 
 test("signed thinking uses the reported token count when the turn has only one thinking block", () => {
@@ -291,7 +286,7 @@ test("signed thinking uses the reported token count when the turn has only one t
   const rows = indexHistory(view(session));
   assert.ok("reason" in resolvePlan("#1 start\n#1 truncate 160", rows));
   const plan = resolveEdits("#1 start\n#1 truncate 128", rows);
-  assert.deepEqual(plan.edits, [[rows[1].key, null]]);
+  assert.deepEqual(plan.changes, new Map([[1, null]]));
 });
 
 test("a single THINK replacement stays in the assistant message as indexed history", () => {
@@ -299,12 +294,10 @@ test("a single THINK replacement stays in the assistant message as indexed histo
   session.appendMessage(fauxAssistantMessage([fauxThinking("long thought"), fauxText("visible answer")]));
   const rows = indexHistory(view(session));
   const plan = resolveEdits('#1 start\n#1 truncate :Checked the cache key.', rows);
-  saveEdits(session, plan);
-  const updated = indexHistory(view(session));
-  assert.deepEqual(updated.map((row) => row.role), ["SYSTEM", "THINK", "ASSISTANT"]);
-  const rendered = renderHistory(updated);
-  assert.equal(rendered.length, 1);
-  const [answer] = rendered;
+  const updated = saveEdits(session, rows, plan);
+  assert.deepEqual(indexHistory(updated).map((row) => row.role), ["SYSTEM", "THINK", "ASSISTANT"]);
+  assert.equal(updated.messages.length, 1);
+  const [answer] = updated.messages;
   assert.equal(answer.role, "assistant");
   assert.deepEqual(answer.content, [
     fauxText('<context_message role="think">\nChecked the cache key.\n</context_message>'),
@@ -316,12 +309,8 @@ test("truncate takes all text after the colon up to the end of the line, includi
   const rows = indexHistory(history().buildSessionProjection());
   const text = '  "key" \'ready\' `done` C:\\repo\\n:end #5 keep  ';
   const plan = resolveEdits(`#1 start\r\n#1 truncate :${text}\r\n#5~6 truncate :${text}`, rows);
-  assert.deepEqual(plan.edits, [
-    [rows[1].key, { text }],
-    [rows[5].key, null],
-    [rows[6].key, null],
-  ]);
-  assert.deepEqual(plan.rangeSummaries, [[rows[6].key, text]]);
+  assert.deepEqual(plan.changes, new Map([[1, text], [5, null], [6, null]]));
+  assert.equal(plan.rangeSummaries?.get(6), text);
 });
 
 test("quoted and colon replacements can appear in the same script", () => {
@@ -333,37 +322,44 @@ test("quoted and colon replacements can appear in the same script", () => {
     ['""', ""], ["''", ""], ["``", ""],
   ]) {
     const plan = resolveEdits(`#1 start\n#1 truncate :C:\\repo\n#5~6 truncate ${literal}`, rows);
-    assert.deepEqual(plan.edits, [
-      [rows[1].key, { text: "C:\\repo" }],
-      [rows[5].key, null],
-      [rows[6].key, null],
-    ], literal);
-    assert.deepEqual(plan.rangeSummaries, [[rows[6].key, text]], literal);
+    assert.deepEqual(plan.changes, new Map([[1, "C:\\repo"], [5, null], [6, null]]), literal);
+    assert.equal(plan.rangeSummaries?.get(6), text, literal);
   }
+});
+
+test("an empty replacement keeps its block between a deletion and untouched text", () => {
+  const answer = fauxAssistantMessage([fauxText("Drop"), fauxText("Clear"), fauxText("Keep")]);
+  const rows = indexHistory({ messages: [answer] });
+  const plan = resolveEdits('#1 start\n#1 drop\n#2 truncate ""', rows);
+  const [edited] = renderHistory(rows, plan);
+  assert.equal(edited.role, "assistant");
+  assert.deepEqual(edited.content, [fauxText(""), answer.content[2]]);
+  assert.equal(edited.content[1], answer.content[2]);
+  assert.equal(answer.content.length, 3);
 });
 
 test("prior range and tail summaries can be changed or dropped", () => {
   const session = history();
   const original = session.getLeafId()!;
   const apply = (script: string) => {
-    saveEdits(session, resolveEdits(script, indexHistory(view(session))!));
-    return indexHistory(view(session))!;
+    const rows = indexHistory(view(session));
+    return saveEdits(session, rows, resolveEdits(script, rows));
   };
   const first = apply('#2 start\n#2~4 truncate :tool work\nsummary>\nold tail');
-  assert.deepEqual(first.map((row) => row.role), ["SYSTEM", "USER", "SUMMARY", "ASSISTANT", "USER", "SUMMARY"]);
+  assert.deepEqual(indexHistory(first).map((row) => row.role), ["SYSTEM", "USER", "SUMMARY", "ASSISTANT", "USER", "SUMMARY"]);
   const second = apply('#2 start\n#2 truncate :revised tool work\n#5 drop');
-  assert.deepEqual(second.map((row) => row.role), ["SYSTEM", "USER", "SUMMARY", "ASSISTANT", "USER"]);
-  const summary = renderHistory(second)[2];
+  assert.deepEqual(indexHistory(second).map((row) => row.role), ["SYSTEM", "USER", "SUMMARY", "ASSISTANT", "USER"]);
+  const summary = second.messages[2];
   assert.equal(summary.role, "user");
   assert.deepEqual(summary.content,
     [fauxText('<context_message role="summary">\nrevised tool work\n</context_message>')]);
   const third = apply('#2 start\n#2~2 truncate :Updated checkpoint.');
-  const revised = renderHistory(third)[2];
+  const revised = third.messages[2];
   assert.equal(revised.role, "user");
   assert.deepEqual(revised.content,
     [fauxText('<context_message role="summary">\nUpdated checkpoint.\n</context_message>')]);
   session.branch(original);
-  assert.equal(indexHistory(view(session))?.some((row) => row.role === "SUMMARY"), false);
+  assert.equal(indexHistory(view(session)).some((row) => row.role === "SUMMARY"), false);
 });
 
 test("a range summary follows the range end, including any protected entries", () => {
@@ -376,10 +372,9 @@ test("a range summary follows the range end, including any protected entries", (
       });
     }
     const rows = indexHistory(view(session));
-    saveEdits(session, resolveEdits("#3 start\n#3~5 truncate :Range summary.", rows));
-    const updated = indexHistory(view(session));
-    assert.deepEqual(updated.map((row) => row.role), ["SYSTEM", "USER", "USER", "SYSTEM", "SUMMARY", "USER"]);
-    const [protectedMessage, summary, next] = renderHistory(updated).slice(3);
+    const updated = saveEdits(session, rows, resolveEdits("#3 start\n#3~5 truncate :Range summary.", rows));
+    assert.deepEqual(indexHistory(updated).map((row) => row.role), ["SYSTEM", "USER", "USER", "SYSTEM", "SUMMARY", "USER"]);
+    const [protectedMessage, summary, next] = updated.messages.slice(3);
     assert.equal(protectedMessage, rows[protectedIndex].message);
     assert.equal(summary.role, "user");
     assert.deepEqual(summary.content, [fauxText('<context_message role="summary">\nRange summary.\n</context_message>')]);
@@ -397,7 +392,7 @@ test("drop and numeric truncate ranges leave protected entries in order", () => 
   const apply = (instruction: string) => {
     const record = resolveEdits(`#0 start\n${instruction}`, rows);
     assert.equal(record.warning, undefined);
-    return renderHistory(rows, { changes: new Map(record.edits) });
+    return renderHistory(rows, record);
   };
 
   assert.deepEqual(apply("#0~3 drop"), [rows[0].message, rows[2].message]);
@@ -415,11 +410,8 @@ test("range edits accept optional spaces and a second index marker", () => {
   const rows = indexHistory(history().buildSessionProjection());
   for (const target of ["#5~6", "#5~#6", "#5 ~ #6", "#5\t~\t6"]) {
     const plan = resolveEdits(`#5 start\n${target} truncate :Combined evidence.`, rows);
-    assert.deepEqual(plan.edits, [
-      [rows[5].key, null],
-      [rows[6].key, null],
-    ], target);
-    assert.deepEqual(plan.rangeSummaries, [[rows[6].key, "Combined evidence."]], target);
+    assert.deepEqual(plan.changes, new Map([[5, null], [6, null]]), target);
+    assert.equal(plan.rangeSummaries?.get(6), "Combined evidence.", target);
   }
 });
 
@@ -462,9 +454,7 @@ test("drop_all_think applies from start, with keep and replacement overrides", (
   const plan = resolveEdits([
     "#8 start", "drop_all_think 3", "#9~10 keep", "#11 truncate :Keep this finding.",
   ].join("\n"), rows);
-  assert.deepEqual(new Map(plan.edits), new Map([
-    [rows[8].key, null], [rows[11].key, { text: "Keep this finding." }],
-  ]));
+  assert.deepEqual(plan.changes, new Map([[8, null], [11, "Keep this finding."]]));
 });
 
 test("bulk removal of signed THINK preserves its tool exchange as ordinary history", () => {
@@ -480,19 +470,18 @@ test("bulk removal of signed THINK preserves its tool exchange as ordinary histo
   });
   const rows = indexHistory(view(session));
   const dropped = resolveEdits("#2 start\n#2~4 drop", rows);
-  assert.deepEqual(renderHistory(rows, { changes: new Map(dropped.edits) }), [rows[1].message]);
+  assert.deepEqual(renderHistory(rows, dropped), [rows[1].message]);
 
   const plan = resolveEdits('#2 start\n#2~4 truncate :Verified the result.', rows);
-  const [user, summary] = renderHistory(rows, { changes: new Map(plan.edits), rangeSummaries: new Map(plan.rangeSummaries) });
+  const [user, summary] = renderHistory(rows, plan);
   assert.equal(user, rows[1].message);
   assert.equal(summary.role, "user");
   assert.deepEqual(summary.content,
     [fauxText('<context_message role="summary">\nVerified the result.\n</context_message>')]);
 
-  saveEdits(session, resolveEdits("#2 start\ndrop_all_think 0", rows));
-  const updated = indexHistory(view(session));
-  assert.deepEqual(updated.map((row) => row.role), ["SYSTEM", "USER", "TOOLCALL", "TOOLRESULT"]);
-  const [originalUser, call, result] = renderHistory(updated);
+  const updated = saveEdits(session, rows, resolveEdits("#2 start\ndrop_all_think 0", rows));
+  assert.deepEqual(indexHistory(updated).map((row) => row.role), ["SYSTEM", "USER", "TOOLCALL", "TOOLRESULT"]);
+  const [originalUser, call, result] = updated.messages;
   assert.equal(originalUser, rows[1].message);
   assert.equal(call.role, "assistant");
   assert.deepEqual(call.content, [fauxText('<context_message role="toolcall" tool="example">\n{}\n</context_message>')]);
@@ -512,8 +501,8 @@ test("tool history escapes only literal closing tags in text and preserves image
     content: [fauxText("A literal </context_message>"), image, fauxText("<node> & a > b & </context_message>")],
   });
   const rows = indexHistory(view(session));
-  saveEdits(session, resolveEdits("#1 start\n#1 truncate :Found the record.", rows));
-  const [call, result] = renderHistory(indexHistory(view(session)));
+  const plan = resolveEdits("#1 start\n#1 truncate :Found the record.", rows);
+  const [call, result] = saveEdits(session, rows, plan).messages;
   assert.equal(call.role, "assistant");
   assert.deepEqual(call.content, [
     fauxText('<context_message role="think">\nFound the record.\n</context_message>'),
@@ -581,12 +570,12 @@ test("skipped directives report their line, target, and reason", () => {
     "#2 start", "#1 drop", "#2 drop", "#99999999999999999999 drop",
   ].join("\r\n");
   const plan = resolveEdits(script, rows);
-  assert.deepEqual(plan.edits, [[rows[2].key, null]]);
+  assert.deepEqual(plan.changes, new Map([[2, null]]));
   assert.equal(plan.warning, [
     "Line 2: skipped #1 drop: the target is before #2 start.",
     "Line 4: skipped #99999999999999999999 drop: the target is outside the index (#0~6).",
   ].join("\n"));
-  const rendered = renderHistory(rows, { changes: new Map(plan.edits) });
+  const rendered = renderHistory(rows, plan);
   assert.equal(rendered[0], rows[0].message);
   assert.equal(rendered[1], rows[1].message);
 });
@@ -595,10 +584,9 @@ test("dropping only a result replays the call arguments as history", () => {
   const session = history();
   const rows = indexHistory(view(session));
   const record = resolveEdits("#3 start\n#4 drop", rows);
-  saveEdits(session, record);
-  const updated = indexHistory(view(session));
-  assert.deepEqual(updated.map((row) => row.role), ["SYSTEM", "USER", "THINK", "TOOLCALL", "ASSISTANT", "USER"]);
-  const [system, user, assistant] = renderHistory(updated);
+  const updated = saveEdits(session, rows, record);
+  assert.deepEqual(indexHistory(updated).map((row) => row.role), ["SYSTEM", "USER", "THINK", "TOOLCALL", "ASSISTANT", "USER"]);
+  const [system, user, assistant] = updated.messages;
   assert.equal(system, rows[0].message);
   assert.equal(user, rows[1].message);
   assert.equal(assistant.role, "assistant");
@@ -608,10 +596,18 @@ test("dropping only a result replays the call arguments as history", () => {
   ));
 });
 
+test("dropping a result cannot turn a protected call into plain history", () => {
+  const rows = indexHistory(view(history()));
+  rows[3].protected = true;
+  const plan = resolvePlan("#3 start\n#4 drop", rows);
+  assert.ok("reason" in plan && plan.retry);
+  assert.match(plan.reason, /protected #3 TOOLCALL/);
+});
+
 test("editing a result in place preserves its native tool call", () => {
   const rows = indexHistory(history().buildSessionProjection());
   const plan = resolveEdits('#3 start\n#4 truncate :shorter result', rows);
-  const result = renderHistory(rows, { changes: new Map(plan.edits) })[3];
+  const result = renderHistory(rows, plan)[3];
   assert.equal(result.role, "toolResult");
   assert.equal(result.toolCallId, "call");
   assert.deepEqual(result.content, [{ type: "text", text: "shorter result" }]);
@@ -636,7 +632,7 @@ test("editing plain text does not look up the calls in an unrelated tool exchang
   const before = lookups;
 
   const record = resolveEdits("#3 start\n#3 truncate :Short answer.", rows);
-  assert.deepEqual(record.edits, [[rows[3].key, { text: "Short answer." }]]);
+  assert.deepEqual(record.changes, new Map([[3, "Short answer."]]));
   assert.equal(record.detached, undefined);
   assert.equal(lookups, before);
 });
@@ -660,13 +656,13 @@ test("parallel tool history keeps surviving entries in order after a partial dro
   const session = parallelTools();
   const rows = indexHistory(view(session));
   const drop = resolveEdits("#2 start\n#2 drop\n#4 drop", rows);
-  const result = renderHistory(rows, { changes: new Map(drop.edits) });
+  const result = renderHistory(rows, drop);
   assert.deepEqual(result.slice(1), [
     { ...rows[3].message, content: [rows[3].block] }, rows[5].message,
   ]);
 
-  saveEdits(session, resolveEdits("#2 start\n#2 drop", rows));
-  const [, historicalCall, firstResult, secondResult] = renderHistory(indexHistory(view(session)));
+  const plan = resolveEdits("#2 start\n#2 drop", rows);
+  const [, historicalCall, firstResult, secondResult] = saveEdits(session, rows, plan).messages;
   assert.equal(historicalCall.role, "assistant");
   assert.deepEqual(historicalCall.content, [fauxText('<context_message role="toolcall" tool="second">\n{}\n</context_message>')]);
   assert.equal(firstResult.role, "custom");
@@ -679,8 +675,7 @@ test("a range summary after a dropped result keeps the surviving tool exchange a
   const session = parallelTools();
   const rows = indexHistory(view(session));
   const record = resolveEdits("#2 start\n#2 drop\n#4~4 truncate :First tool finished.", rows);
-  saveEdits(session, record);
-  const [, call, summary, result] = renderHistory(indexHistory(view(session)));
+  const [, call, summary, result] = saveEdits(session, rows, record).messages;
   assert.equal(call.role, "assistant");
   assert.deepEqual(call.content, [fauxText('<context_message role="toolcall" tool="second">\n{}\n</context_message>')]);
   assert.equal(summary.role, "user");

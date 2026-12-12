@@ -2,6 +2,7 @@
 
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { estimateTokens } from "@earendil-works/pi-coding-agent";
+import type { Edit, Row } from "./history.ts";
 import { jsonLength } from "./json-shape.ts";
 
 export function messageTokens(message: AgentMessage, size = jsonLength): number {
@@ -34,4 +35,24 @@ export function messageTokens(message: AgentMessage, size = jsonLength): number 
     return Math.ceil((chars + size(toolsAdded)) / 4);
   }
   return estimateTokens(message);
+}
+
+export function estimateHistoryTokens(
+  messages: readonly AgentMessage[], rows?: readonly Row[], changes?: ReadonlyMap<number, Edit>,
+): number {
+  let tokens = 0;
+  for (let i = 0; i < messages.length; i++) {
+    tokens += messageTokens(messages[i]);
+  }
+  if (!rows) {
+    return tokens;
+  }
+  for (let i = 0; i < rows.length; i++) {
+    const { block, reasoningTokens } = rows[i];
+    if (reasoningTokens !== undefined && block?.type === "thinking" && !changes?.has(i)) {
+      // Pi's estimate already includes the visible thinking text.
+      tokens += Math.max(0, reasoningTokens - Math.ceil(block.thinking.length / 4));
+    }
+  }
+  return tokens;
 }

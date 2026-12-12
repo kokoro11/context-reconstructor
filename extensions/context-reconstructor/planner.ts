@@ -1,4 +1,4 @@
-/** Ask the current Pi model for an Edit-Script in an isolated request. */
+/** Prepare the planning prompt and ask Pi's current model for an Edit-Script. */
 
 import { contentText, normalizeContext, retryAssistantCall, type AssistantMessage, type TranscriptContext } from "@earendil-works/pi-ai";
 import type { ExtensionContext, SettingsManager } from "@earendil-works/pi-coding-agent";
@@ -10,16 +10,12 @@ import { planningOptions, type PlannerModel, type PlanningSource } from "./reque
 import { extractTextScript, type PlanRejection } from "./script.ts";
 import { messageTokens } from "./token-size.ts";
 
-export const MAX_PREVIEW_BYTES = 128;
+const MAX_PREVIEW_BYTES = 128;
 export const MAX_PLAN_ATTEMPTS = 3;
 export const PLAN_WINDOW_ERROR = "The conversation and its edit index exceed the model's context window.";
 
 type PlanResponse = { response: AssistantMessage; script: string } |
   (PlanRejection & { response?: AssistantMessage; draft?: string; failed?: true });
-type RequestOptions = {
-  settings: SettingsManager;
-  onRequest: (prompt: PlanPrompt) => void;
-};
 export type PreviousAttempt = { reason: string; draft?: string };
 export type PlanPrompt = {
   request: TranscriptContext; guide?: string; input: string; hint: string; maxTokens: number; conversationLength: number;
@@ -122,14 +118,14 @@ export function preparePlan(
   }
   const maxTokens = outputBudget(model);
 
-  let systemPrompt: string | undefined = undefined;
-  let prefix = "";
-  if(prefixMode)
-    prefix += `!!This is not a user message!!\nDO NOT continue the conversation or call tools. Use the following instructions to plan a context reconstruction.\n\n${editGuide(summaryGuide)}\n\n`;
-  else
-    systemPrompt = editGuide(summaryGuide);
-  if(instructions)
+  const guide = editGuide(summaryGuide);
+  const systemPrompt = prefixMode ? undefined : guide;
+  let prefix = prefixMode
+    ? `!!This is not a user message!!\nDO NOT continue the conversation or call tools. Use the following instructions to plan a context reconstruction.\n\n${guide}\n\n`
+    : "";
+  if (instructions) {
     prefix += `User focus: ${JSON.stringify(instructions)}\n\n`;
+  }
   prefix += "Now write the Edit-Script based on the Compaction Hint provided below.\nCompaction Hint:\n";
 
   const hintBudget = (model.contextWindow - maxTokens - conversationTokens) * 2 - (systemPrompt?.length ?? 0) - prefix.length - 512;
@@ -154,11 +150,8 @@ export function preparePlan(
 }
 
 export async function requestScript(
-  ctx: ExtensionContext, source: PlanningSource, signal: AbortSignal, prompt: PlanPrompt,
-  { settings, onRequest }: RequestOptions,
+  ctx: ExtensionContext, source: PlanningSource, signal: AbortSignal, prompt: PlanPrompt, settings: SettingsManager,
 ): Promise<PlanResponse> {
-  signal.throwIfAborted();
-  onRequest(prompt);
   const { request, input, maxTokens } = prompt;
   const options = planningOptions(ctx, settings, signal, source, input, maxTokens);
   let response: AssistantMessage;

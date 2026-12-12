@@ -19,6 +19,8 @@ interface Script {
   skipped?: string;
 }
 
+type TargetRow = { protected: boolean };
+
 export interface PlanRejection {
   reason: string;
   retry?: true;
@@ -59,8 +61,46 @@ function decodeQuotedText(literal: string): string {
   return JSON.parse(`"${body}"`) as string;
 }
 
+function parseEdit(match: RegExpExecArray, line: number): Instruction | PlanRejection {
+  const [, first, last, op, text, quoted, digits] = match;
+  const from = Number(first);
+  const to = last === undefined ? from : Number(last);
+  if (op === "keep" || op === "drop") {
+    if (text !== undefined || quoted !== undefined || digits !== undefined) {
+      return formatError(line, `${op} takes no argument after the operation.`);
+    }
+    return { op, from, to, line };
+  }
+  if (text !== undefined || quoted !== undefined) {
+    try {
+      const replacement = text ?? decodeQuotedText(quoted!);
+      return { op: "replace", from, to, line, text: replacement, range: last !== undefined };
+    } catch {
+      return formatError(line, "The quoted replacement contains an invalid escape or control character.");
+    }
+  }
+  if (digits === undefined) {
+    return formatError(line, "truncate requires a nonnegative integer, quoted text, or :text.");
+  }
+  const limit = Number(digits);
+  if (!Number.isSafeInteger(limit)) {
+    return formatError(line, "The truncate limit must be a nonnegative safe integer.");
+  }
+  return { op: "truncate", from, to, line, limit };
+}
+
+// Valid targets never overlap, so each row is checked at most once.
+function allProtected(rows: readonly TargetRow[], from: number, to: number): boolean {
+  for (let i = from; i <= to; i++) {
+    if (!rows[i].protected) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function parseScript(
-  source: string, rows: readonly { protected: boolean }[],
+  source: string, rows: readonly TargetRow[],
 ): Script | PlanRejection {
   // Reject the whole draft, even when the marker is in a replacement or summary.
   if (source.includes(REJECT_MARKER)) return { reason: "The model flagged this edit plan for rejection.", retry: true };
@@ -71,11 +111,6 @@ export function parseScript(
   const start = Number(startMatch[1]);
   if (!Number.isSafeInteger(start) || start > rows.length) {
     return { reason: `The start line must use an index from #0 to #${rows.length}.`, retry: true };
-  }
-
-  const protectedCount = new Uint32Array(rows.length + 1);
-  for (let i = 0; i < rows.length; i++) {
-    protectedCount[i + 1] = protectedCount[i] + Number(rows[i].protected);
   }
 
   const instructions: Instruction[] = [];
@@ -108,29 +143,12 @@ export function parseScript(
     if (START.test(command)) return formatError(i, "The edit plan must have exactly one start line.");
     const match = EDIT.exec(line);
     if (!match) return formatError(i, "Expected a valid keep, drop, truncate, drop_all_think, or summary> instruction.");
-    const [, firstIndex, lastIndex, op, text, quoted, digits] = match;
-    const from = Number(firstIndex);
-    const to = lastIndex === undefined ? from : Number(lastIndex);
-    let instruction: Instruction;
-    if (op === "keep" || op === "drop") {
-      if (text !== undefined || quoted !== undefined || digits !== undefined) {
-        return formatError(i, `${op} takes no argument after the operation.`);
-      }
-      instruction = { op, from, to, line: i };
-    } else if (text !== undefined || quoted !== undefined) {
-      try {
-        const replacement = text ?? decodeQuotedText(quoted!);
-        instruction = { op: "replace", from, to, line: i, text: replacement, range: lastIndex !== undefined };
-      } catch {
-        return formatError(i, "The quoted replacement contains an invalid escape or control character.");
-      }
-    } else if (digits !== undefined) {
-      const limit = Number(digits);
-      if (!Number.isSafeInteger(limit)) return formatError(i, "The truncate limit must be a nonnegative safe integer.");
-      instruction = { op: "truncate", from, to, line: i, limit };
-    } else {
-      return formatError(i, "truncate requires a nonnegative integer, quoted text, or :text.");
+    const instruction = parseEdit(match, i);
+    if ("reason" in instruction) {
+      return instruction;
     }
+    const [, firstIndex, lastIndex, op] = match;
+    const { from, to } = instruction;
     if (from > to) return formatError(i, `${targetLabel(firstIndex, lastIndex)} starts after it ends.`);
     if (previous && from <= previous.to) {
       return formatError(i, `${targetLabel(firstIndex, lastIndex)} must come after ${targetLabel(previous.from, previous.to)} ` +
@@ -138,7 +156,7 @@ export function parseScript(
     }
     previous = instruction;
     const inBounds = to < rows.length;
-    if (inBounds && op !== "keep" && protectedCount[to + 1] - protectedCount[from] === to - from + 1) {
+    if (inBounds && op !== "keep" && allProtected(rows, from, to)) {
       const reason = from === to ? "the entry is protected" : "every entry in the range is protected";
       (rejected ??= []).push(`Line ${i + 1}: ${targetLabel(firstIndex, lastIndex)} ${op}: ${reason}.`);
       continue;

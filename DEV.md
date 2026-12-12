@@ -36,7 +36,7 @@ For an interactive check, run `pi -e .`. In an existing conversation, exercise `
 
 ```text
 Pi's current session view
-  → history.ts: index the active messages
+  → history.ts: index the active messages and mark protected rows
   → planner.ts: request an Edit-Script
   → script.ts / plan.ts: validate and resolve edits
   → history.ts / token-size.ts: render and measure the edited messages
@@ -60,13 +60,13 @@ With `noMidRunTrigger` enabled, `before_agent_start` arms the first request for 
 
 `preview.ts` uses the same planner input builder for `/reconstruct-ctx`. It displays only the index through a terminal notice, without appending entries or sending a model request. `transcript.ts` strips terminal control characters before displaying model-supplied text.
 
-`settings.ts` validates [protected-message selectors](docs/settings.md#protected-messages). Reconstruction and `/reconstruct-ctx` both call `protectHistory` in `history.ts` before building the hint. Assistant selectors that distinguish replies use the source message's `stopReason`; tool selectors match indexed calls and results even if replay sends them as ordinary history. The protected flags are used to display the hint and validate edits for the current plan.
+`settings.ts` validates [protected-message selectors](docs/settings.md#protected-messages). Reconstruction and `/reconstruct-ctx` use `indexHistory` to apply them. Assistant selectors use the source message's `stopReason`; tool selectors also match calls and results replayed as ordinary history.
 
-Pi represents several indexed rows in one assistant message. `renderHistory` reuses unchanged messages and blocks and rebuilds only affected messages. `plan.ts` passes affected row positions to `tool-history.ts` so it pairs calls and results only in exchanges touched by a draft. If a pair is split or its signed thinking changes, surviving calls and results can be sent as ordinary history. `history-markup.ts` formats these blocks and escapes literal closing tags. If conversion would reformat a protected or pre-`start` entry, the draft is rejected.
+Edits use numeric positions in the current index. A missing position keeps the row, `null` drops it, and a string replaces its text. The edit map is not saved. `renderHistory` reuses unchanged messages and blocks. `tool-history.ts` checks only affected exchanges. When a pair is split or signed thinking changes, surviving calls and results can be sent as ordinary history. `history-markup.ts` formats these blocks and escapes literal closing tags. If conversion would reformat a protected or pre-`start` entry, the draft is rejected.
 
 For `THINK` token limits, `history.ts` uses reported reasoning usage when a response has exactly one thinking block. Otherwise it estimates from readable text; opaque payload bytes are provider metadata.
 
-`history.ts` uses the latest valid assistant usage or checkpoint estimate and adds the messages since then. An intervening native edit invalidates the earlier count. `index.ts` measures each rendered draft once, including summary markup and reported hidden reasoning tokens, and saves the counts for the card and tree. Pi's native footer shows unknown usage until a later assistant reply reports a count.
+`history.ts` uses the latest valid assistant usage or checkpoint estimate and adds the messages since then. An intervening native edit invalidates the earlier count. `evaluatePlan` in `plan.ts` measures the rendered draft, including summary markup and reported hidden reasoning tokens. Only a smaller draft becomes a checkpoint with counts for the card and tree. Pi's native footer shows unknown usage until a later assistant reply reports a count.
 
 ## Planning requests
 

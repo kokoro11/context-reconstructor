@@ -1,23 +1,21 @@
 /** Index Pi messages and render the edits for one reconstruction. */
 
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import type { AssistantMessage, TextContent } from "@earendil-works/pi-ai";
+import type { AssistantMessage, TextContent, ToolResultMessage } from "@earendil-works/pi-ai";
 import {
-  calculateContextTokens, sessionEntryToContextMessages, type ExtensionContext, type SessionEntry, type SessionProjection,
+  calculateContextTokens, sessionEntryToContextMessages, type ExtensionContext, type SessionProjection,
 } from "@earendil-works/pi-coding-agent";
 import { readCheckpoint, RECORD_TYPE } from "./checkpoint.ts";
 import { historyLabel, labelHistory, type HistoryLabel } from "./history-labels.ts";
 import { historyText, toolResultHistory } from "./history-markup.ts";
 import { jsonLength, jsonPrefix } from "./json-shape.ts";
-import { messageTokens } from "./token-size.ts";
+import { estimateHistoryTokens, messageTokens } from "./token-size.ts";
 
 type AssistantBlock = AssistantMessage["content"][number];
 type ThinkingBlock = Extract<AssistantBlock, { type: "thinking" }>;
 type Role = "SYSTEM" | "USER" | "ASSISTANT" | "THINK" | "TOOLCALL" | "TOOLRESULT" | "SUMMARY" | "BASH" | "CUSTOM";
-export type Edit = { text: string; summary?: true } | null;
 
 export interface Row {
-  key: string;
   role: Role;
   protected: boolean;
   message: AgentMessage;
@@ -27,6 +25,7 @@ export interface Row {
 }
 
 const REDACTED_PLACEHOLDER = "[Reasoning redacted]";
+const SYSTEM_PLACEHOLDER = { role: "system", content: "", timestamp: 0 } as const;
 
 const ROLES = {
   system: "SYSTEM",
@@ -39,39 +38,32 @@ const ROLES = {
   custom: "CUSTOM",
 } as const satisfies Record<string, Role>;
 
-export type SessionTail = Pick<ExtensionContext["sessionManager"], "getLeafEntry" | "getEntry">;
+type SessionTail = Pick<ExtensionContext["sessionManager"], "getLeafEntry" | "getEntry">;
 
-/** Find a model count or a saved estimate without rebuilding the branch. */
-function contextBaseline(entry: SessionEntry): number | null | undefined {
-  if (entry.type === "message") {
-    const message = entry.message;
-    if (message.role === "assistant" && message.usage && message.stopReason !== "error" && message.stopReason !== "aborted") {
-      const tokens = calculateContextTokens(message.usage);
-      if (tokens > 0) return tokens;
-    }
-  } else if (entry.type === "compaction") {
-    return readCheckpoint(entry)?.result.tokensAfter ?? null;
-  } else if (entry.type === "context_edit") {
-    return null;
-  }
-}
-
+/** Count backwards to the latest usable model or checkpoint estimate. */
 export function sessionTokens(
   manager: SessionTail, messages: readonly AgentMessage[] | (() => readonly AgentMessage[]),
 ): number {
   let trailing = 0;
   for (let entry = manager.getLeafEntry(); entry; entry = entry.parentId ? manager.getEntry(entry.parentId) : undefined) {
-    const baseline = contextBaseline(entry);
-    if (typeof baseline === "number") return baseline + trailing;
-    if (baseline === null) {
-      const current = typeof messages === "function" ? messages() : messages;
-      let tokens = 0;
-      for (let i = 0; i < current.length; i++) {
-        tokens += messageTokens(current[i]);
+    if (entry.type === "message") {
+      const message = entry.message;
+      if (message.role === "assistant" && message.usage && message.stopReason !== "error" && message.stopReason !== "aborted") {
+        const tokens = calculateContextTokens(message.usage);
+        if (tokens > 0) {
+          return tokens + trailing;
+        }
       }
-      return tokens;
+    } else if (entry.type === "compaction" || entry.type === "context_edit") {
+      const saved = readCheckpoint(entry);
+      if (saved) {
+        return saved.result.tokensAfter + trailing;
+      }
+      // A native edit invalidates all earlier counts.
+      return estimateHistoryTokens(typeof messages === "function" ? messages() : messages);
+    } else if (entry.type !== "custom_message" && entry.type !== "branch_summary") {
+      continue;
     }
-    if (entry.type !== "message" && entry.type !== "custom_message" && entry.type !== "branch_summary") continue;
     const added = sessionEntryToContextMessages(entry);
     for (let i = 0; i < added.length; i++) {
       trailing += messageTokens(added[i]);
@@ -92,16 +84,18 @@ function onlyThinkingIndex(content: readonly AssistantBlock[]): number {
 
 export type HistoryProjection = Pick<SessionProjection, "entries" | "messages">;
 
-export function indexHistory({ messages }: Pick<HistoryProjection, "messages">): Row[] {
+export function indexHistory({ messages }: Pick<HistoryProjection, "messages">, selectors?: ReadonlySet<string>): Row[] {
   const rows: Row[] = [];
   const add = (role: Role, message: AgentMessage, block?: AssistantBlock, reasoningTokens?: number) => {
     const label = historyLabel(block ?? message);
-    rows.push({
-      key: String(rows.length), role: label?.role ?? role, protected: role === "SYSTEM", message, block, label, reasoningTokens,
-    });
+    const row: Row = { role: label?.role ?? role, protected: role === "SYSTEM", message, block, label, reasoningTokens };
+    if (!row.protected && selectors?.size) {
+      row.protected = matchesSelector(row, selectors);
+    }
+    rows.push(row);
   };
   if (messages[0]?.role !== "system") {
-    rows.push({ key: "system", role: "SYSTEM", message: { role: "system", content: "", timestamp: 0 }, protected: true });
+    add("SYSTEM", SYSTEM_PLACEHOLDER);
   }
   for (let i = 0; i < messages.length; i++) {
     const message = messages[i];
@@ -128,20 +122,16 @@ function toolName(row: Row): string | undefined {
   if (message.role === "toolResult") return message.toolName;
 }
 
-export function protectHistory(rows: readonly Row[], selectors: ReadonlySet<string>): void {
-  if (!selectors.size) return;
-  const allTools = selectors.has("TOOL");
-  for (const row of rows) {
-    if (row.protected) continue;
-    const { role, message } = row;
-    if (selectors.has(role)) {
-      row.protected = true;
-    } else if (role === "ASSISTANT" && message.role === "assistant") {
-      row.protected = selectors.has(message.stopReason === "stop" ? "ASSISTANT:end" : "ASSISTANT:mid");
-    } else if (role === "TOOLCALL" || role === "TOOLRESULT") {
-      row.protected = allTools || selectors.has(`TOOL:${toolName(row)}`);
-    }
+function matchesSelector(row: Row, selectors: ReadonlySet<string>): boolean {
+  const { role, message } = row;
+  if (selectors.has(role)) {
+    return true;
   }
+  if (role === "ASSISTANT" && message.role === "assistant") {
+    return selectors.has(message.stopReason === "stop" ? "ASSISTANT:end" : "ASSISTANT:mid");
+  }
+  return (role === "TOOLCALL" || role === "TOOLRESULT") &&
+    (selectors.has("TOOL") || selectors.has(`TOOL:${toolName(row)}`));
 }
 
 function contentHead(content: string | readonly (TextContent | { type: "image" })[], limit: number): string {
@@ -223,90 +213,118 @@ export function rowTokens(row: Row, size = jsonLength): number {
   return messageTokens(row.message, size);
 }
 
-export interface RenderOptions {
-  changes?: ReadonlyMap<string, Edit>;
+/** Missing rows stay intact, null drops a row, and any string (even "") replaces its text. */
+export type Edit = string | null;
+export interface HistoryEdits {
+  changes: ReadonlyMap<number, Edit>;
   summary?: string;
-  rangeSummaries?: ReadonlyMap<string, string>;
-  detached?: ReadonlySet<string>;
+  rangeSummaries?: ReadonlyMap<number, string>;
+  detached?: ReadonlySet<number>;
 }
 
-export function renderHistory(
-  rows: readonly Row[], { changes, summary, rangeSummaries, detached }: RenderOptions = {},
-): AgentMessage[] {
+function summaryMessage(body: string, timestamp: number): AgentMessage {
+  return labelHistory({
+    role: "user", content: [{ type: "text", text: historyText("SUMMARY", body) }], timestamp,
+  }, { role: "SUMMARY" });
+}
+
+function renderBlock(row: Row, text: string): AssistantBlock {
+  if (row.role === "TOOLCALL") {
+    const tool = toolName(row)!;
+    return labelHistory({ type: "text", text: historyText("TOOLCALL", text, tool) }, { role: "TOOLCALL", tool });
+  }
+  if (row.role === "THINK") {
+    return labelHistory({ type: "text", text: historyText("THINK", text) }, { role: "THINK" });
+  }
+  return { type: "text", text };
+}
+
+function replayResult(tool: string, content: string | ToolResultMessage["content"], timestamp: number): AgentMessage {
+  return labelHistory({
+    role: "custom", customType: RECORD_TYPE, display: false, timestamp, content: toolResultHistory(tool, content),
+  }, { role: "TOOLRESULT", tool });
+}
+
+function renderMessage(row: Row, text: string | undefined, detached: boolean, calls: ReadonlySet<string>): AgentMessage {
+  const { message, role } = row;
+  const { timestamp } = message;
+  if (message.role === "toolResult" && (detached || (text !== undefined && !calls.has(message.toolCallId)))) {
+    return replayResult(message.toolName, text ?? message.content, timestamp);
+  }
+  if (text === undefined) {
+    return message;
+  }
+  if (row.label?.role === "TOOLRESULT") {
+    return replayResult(row.label.tool, text, timestamp);
+  }
+  if (role === "SUMMARY") {
+    return summaryMessage(text, timestamp);
+  }
+  if (message.role === "user" || message.role === "custom") {
+    return { ...message, content: text };
+  }
+  if (message.role === "assistant" || message.role === "toolResult") {
+    return { ...message, content: [{ type: "text", text }] };
+  }
+  return labelHistory({
+    role: "custom", customType: RECORD_TYPE, content: historyText("BASH", text), display: false, timestamp,
+  }, { role: "BASH" });
+}
+
+export function renderHistory(rows: readonly Row[], { changes, summary, rangeSummaries, detached }: HistoryEdits): AgentMessage[] {
   const messages: AgentMessage[] = [];
   const calls = new Set<string>();
   let assistant: AssistantMessage | undefined;
-  let blocks: AssistantBlock[] = [];
-  let unchanged = true;
+  let kept = 0;
+  let blocks: AssistantBlock[] | undefined;
   const flush = () => {
-    if (!assistant) return;
-    messages.push(unchanged && assistant.content.length === blocks.length ? assistant : { ...assistant, content: blocks });
+    if (!assistant) {
+      return;
+    }
+    const content = blocks ?? (kept === assistant.content.length ? assistant.content : assistant.content.slice(0, kept));
+    messages.push(content === assistant.content ? assistant : { ...assistant, content });
     assistant = undefined;
-    blocks = [];
-    unchanged = true;
-  };
-  const addSummary = (body: string, timestamp: number) => {
-    messages.push(labelHistory({
-      role: "user",
-      content: [{ type: "text", text: historyText("SUMMARY", body) }],
-      timestamp,
-    }, { role: "SUMMARY" }));
+    blocks = undefined;
+    kept = 0;
   };
 
-  for (const row of rows) {
-    if (row.key === "system") continue; // The synthetic index row was never sent by Pi.
-    const edit = changes?.get(row.key);
-    const asHistory = detached?.has(row.key);
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
     const { message, block } = row;
-    if (edit !== null && message.role === "assistant" && block && row.role !== "SUMMARY" && !edit?.summary) {
+    if (message === SYSTEM_PLACEHOLDER) {
+      continue;
+    }
+    const edit = changes.get(i);
+    const asHistory = detached?.has(i) === true;
+    if (edit !== null && message.role === "assistant" && block && row.role !== "SUMMARY") {
       if (assistant !== message) {
         flush();
         assistant = message;
       }
-      if (row.role === "TOOLCALL" && (edit || asHistory)) {
-        const tool = toolName(row)!;
-        const body = edit?.text ?? JSON.stringify((block as Extract<AssistantBlock, { type: "toolCall" }>).arguments);
-        blocks.push(labelHistory({ type: "text", text: historyText("TOOLCALL", body, tool) }, { role: "TOOLCALL", tool }));
-        unchanged = false;
-      } else if (edit) {
-        blocks.push(row.role === "THINK"
-          ? labelHistory({ type: "text", text: historyText("THINK", edit.text) }, { role: "THINK" })
-          : { type: "text", text: edit.text });
-        unchanged = false;
-      } else {
-        blocks.push(block);
-        if (block.type === "toolCall") calls.add(block.id);
+      const text = asHistory && block.type === "toolCall" ? JSON.stringify(block.arguments) : edit;
+      const rendered = text === undefined ? block : renderBlock(row, text);
+      if (rendered.type === "toolCall") {
+        calls.add(rendered.id);
       }
+      // Reuse the original content until a block changes or shifts position.
+      if (!blocks && rendered !== message.content[kept]) {
+        blocks = message.content.slice(0, kept);
+      }
+      blocks?.push(rendered);
+      kept++;
     } else if (edit !== null) {
       flush();
-      if (edit && (row.role === "SUMMARY" || edit.summary)) {
-        addSummary(edit.text, message.timestamp);
-      } else if ((message.role === "toolResult" && (asHistory || (edit && !calls.has(message.toolCallId)))) ||
-          (row.label?.role === "TOOLRESULT" && edit)) {
-        const tool = toolName(row)!;
-        messages.push(labelHistory({
-          role: "custom", customType: RECORD_TYPE, display: false, timestamp: message.timestamp,
-          content: toolResultHistory(tool, edit ? edit.text : (message as Extract<AgentMessage, { role: "toolResult" }>).content),
-        }, { role: "TOOLRESULT", tool }));
-      } else if (!edit) {
-        messages.push(message);
-      } else if (message.role === "user" || message.role === "custom") {
-        messages.push({ ...message, content: edit.text });
-      } else if (message.role === "assistant" || message.role === "toolResult") {
-        messages.push({ ...message, content: [{ type: "text", text: edit.text }] });
-      } else if (row.role === "BASH") {
-        messages.push(labelHistory({
-          role: "custom", customType: RECORD_TYPE, content: historyText("BASH", edit.text), display: false, timestamp: message.timestamp,
-        }, { role: "BASH" }));
-      }
+      messages.push(renderMessage(row, edit, asHistory, calls));
     }
-    const inserted = rangeSummaries?.get(row.key);
+    const inserted = rangeSummaries?.get(i);
     if (inserted !== undefined) {
       flush();
-      addSummary(inserted, row.message.timestamp);
+      messages.push(summaryMessage(inserted, message.timestamp));
     }
   }
   flush();
-  if (summary !== undefined) addSummary(summary, messages.at(-1)?.timestamp ?? 0);
+  if (summary !== undefined) {
+    messages.push(summaryMessage(summary, messages.at(-1)?.timestamp ?? 0));
+  }
   return messages;
 }

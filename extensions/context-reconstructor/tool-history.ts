@@ -8,10 +8,10 @@ function followsCall(row: Row): boolean {
 }
 
 export function planToolHistory(
-  rows: readonly Row[], targets: readonly number[], edits: ReadonlyMap<string, Edit>, start: number,
-  rangeSummaries?: ReadonlyMap<string, string>,
-): { detached?: Set<string> } | PlanRejection {
-  let keys: Set<string> | undefined;
+  rows: readonly Row[], targets: readonly number[], edits: ReadonlyMap<number, Edit>, start: number,
+  rangeSummaries?: ReadonlyMap<number, string>,
+): Set<number> | PlanRejection | undefined {
+  let detached: Set<number> | undefined;
   let checkedThrough = 0;
   // Targets are ordered by row, so several edits in the same exchange need only one check.
   for (const target of targets) {
@@ -30,13 +30,16 @@ export function planToolHistory(
     let changedSignedThinking = false;
     let firstSignedThinking = -1;
     while (i < rows.length && rows[i].message === assistant) {
-      const { key, block } = rows[i];
+      const { block } = rows[i];
       if (block?.type === "toolCall") {
         (calls ??= new Map()).set(block.id, { index: i });
       }
       if (block?.type === "thinking" && block.thinkingSignature) {
-        if (edits.has(key)) changedSignedThinking = true;
-        else if (firstSignedThinking === -1) firstSignedThinking = i;
+        if (edits.has(i)) {
+          changedSignedThinking = true;
+        } else if (firstSignedThinking === -1) {
+          firstSignedThinking = i;
+        }
       }
       i++;
     }
@@ -51,16 +54,23 @@ export function planToolHistory(
     checkedThrough = i;
     if (!calls) continue;
 
-    let detached: Set<number> | undefined;
-    const detach = (index: number) => (detached ??= new Set()).add(index);
+    let earliest = start;
+    let protectedIndex: number | undefined;
+    const detach = (index: number) => {
+      if (rows[index].protected) {
+        protectedIndex ??= index;
+      }
+      earliest = Math.min(earliest, index);
+      (detached ??= new Set()).add(index);
+    };
     let firstNativeCall = -1;
     let lastNativeResult = -1;
     for (const { index, result } of calls.values()) {
-      const keepsCall = !edits.has(rows[index].key);
-      const edit = result === undefined ? undefined : edits.get(rows[result].key);
-      if (keepsCall && (edit === null || edit?.summary)) {
+      const keepsCall = !edits.has(index);
+      const dropsResult = result !== undefined && edits.get(result) === null;
+      if (keepsCall && dropsResult) {
         detach(index);
-      } else if (!keepsCall && result !== undefined && edit !== null && !edit?.summary) {
+      } else if (!keepsCall && result !== undefined && !dropsResult) {
         detach(result);
       } else if (keepsCall) {
         if (firstNativeCall === -1) firstNativeCall = index;
@@ -75,15 +85,14 @@ export function planToolHistory(
       const first = firstSignedThinking === -1 ? firstNativeCall : Math.min(firstNativeCall, firstSignedThinking);
       for (let j = first; j < lastNativeResult; j++) {
         const row = rows[j];
-        if (rangeSummaries?.has(row.key)) {
+        if (rangeSummaries?.has(j)) {
           detachBatch = true;
           break;
         }
-        if (j <= firstNativeCall) continue;
-        const edit = edits.get(row.key);
-        if (edit === null) continue;
-        if (row.role === "SUMMARY" || edit?.summary ||
-            (row.message.role === "toolResult" && detached?.has(j))) {
+        if (j <= firstNativeCall || edits.get(j) === null) {
+          continue;
+        }
+        if (row.role === "SUMMARY" || (row.message.role === "toolResult" && detached?.has(j))) {
           detachBatch = true;
           break;
         }
@@ -91,31 +100,26 @@ export function planToolHistory(
     }
     if (detachBatch) {
       for (const { index, result } of calls.values()) {
-        if (edits.has(rows[index].key) || detached?.has(index)) continue;
+        if (edits.has(index) || detached?.has(index)) {
+          continue;
+        }
         detach(index);
         if (result !== undefined) detach(result);
       }
     }
 
-    if (!detached) continue;
-    let earliest = start;
-    for (const index of detached) {
-      const row = rows[index];
-      if (row.protected) {
-        return {
-          reason: `This edit would change how protected #${index} ${row.role} is sent. Keep its tool exchange intact.`,
-          retry: true,
-        };
-      }
-      earliest = Math.min(earliest, index);
-      (keys ??= new Set()).add(row.key);
+    if (protectedIndex !== undefined) {
+      return {
+        reason: `This edit would change how protected #${protectedIndex} ${rows[protectedIndex].role} is sent. Keep its tool exchange intact.`,
+        retry: true,
+      };
     }
     if (earliest < start) {
       return {
-      reason: `#${earliest} ${rows[earliest].role} needs to be sent as history, but #${start} start preserves it unchanged. Use #${earliest} start or earlier, or keep the tool exchange intact.`,
+        reason: `#${earliest} ${rows[earliest].role} needs to be sent as history, but #${start} start preserves it unchanged. Use #${earliest} start or earlier, or keep the tool exchange intact.`,
         retry: true,
       };
     }
   }
-  return { detached: keys };
+  return detached;
 }

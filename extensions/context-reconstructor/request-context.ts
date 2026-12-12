@@ -62,13 +62,11 @@ export function providerPrefixEnd(
   return end;
 }
 
-export function planningOptions(
-  ctx: ExtensionContext, settings: SettingsManager, signal: AbortSignal, source: PlanningSource, input: string, maxTokens: number,
-): ModelsSimpleStreamOptions {
+function defaultOptions(ctx: ExtensionContext, settings: SettingsManager, signal: AbortSignal): ModelsSimpleStreamOptions {
   const provider = settings.getProviderRetrySettings();
   const idleTimeout = settings.getHttpIdleTimeoutMs();
   const thinkingLevel = ctx.thinkingLevel;
-  const defaults: ModelsSimpleStreamOptions = {
+  return {
     signal,
     reasoning: thinkingLevel === "off" ? undefined : thinkingLevel,
     thinkingBudgets: settings.getThinkingBudgets(),
@@ -78,20 +76,30 @@ export function planningOptions(
     maxRetries: provider.maxRetries,
     maxRetryDelayMs: provider.maxRetryDelayMs,
   };
-  if (!source.prefixMode) return { ...defaults, maxTokens, sessionId: uuidv7(), cacheRetention: "none" };
+}
+
+export function planningOptions(
+  ctx: ExtensionContext, settings: SettingsManager, signal: AbortSignal, source: PlanningSource, input: string, maxTokens: number,
+): ModelsSimpleStreamOptions {
+  if (!source.prefixMode) {
+    const options = defaultOptions(ctx, settings, signal);
+    options.maxTokens = maxTokens;
+    options.sessionId = uuidv7();
+    options.cacheRetention = "none";
+    return options;
+  }
 
   // Keep the provider's cache key and settings, without feeding the Edit-Script
   // into the agent or updating continuation state on providers that support isolation.
-  const { onResponse: _response, onProviderStreamEvent: _events, ...native } = source.options ?? defaults;
-  return {
-    ...native,
-    signal,
-    sessionId: ctx.sessionManager.getSessionId(),
-    disableContinuation: true,
-    async onPayload(payload, model) {
-      const actual = await native.onPayload?.(payload, model) ?? payload;
-      retainCacheBoundary(model.api, actual, input, source.cache);
-      return actual;
-    },
+  const native = source.options ?? defaultOptions(ctx, settings, signal);
+  const { onResponse, onProviderStreamEvent, ...options } = native;
+  options.signal = signal;
+  options.sessionId = ctx.sessionManager.getSessionId();
+  options.disableContinuation = true;
+  options.onPayload = async (payload, model) => {
+    const actual = await native.onPayload?.(payload, model) ?? payload;
+    retainCacheBoundary(model.api, actual, input, source.cache);
+    return actual;
   };
+  return options;
 }
