@@ -1,6 +1,6 @@
 {
   "name": "context-reconstructor",
-  "version": "1.2.1",
+  "version": "1.3.0",
   "description": "An Edit-Script-based context compaction mechanism for Pi that reuses prefix cache",
   "author": "nullish-dev",
   "license": "MIT",
@@ -13,7 +13,20 @@
     "url": "https://github.com/kokoro11/context-reconstructor/issues"
   },
   "type": "module",
-  "keywords": ["pi-package"],
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "pi",
+    "pi-coding-agent",
+    "context-compaction",
+    "compaction",
+    "context-compression",
+    "context-management",
+    "context-window",
+    "prompt-caching",
+    "prefix-cache",
+    "token-optimization"
+  ],
   "files": [
     "extensions",
     "docs/settings.md",

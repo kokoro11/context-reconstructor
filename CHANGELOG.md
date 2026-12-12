@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.3.0
 
 - With the default `noMidRunTrigger: true`, automatic reconstruction now checks the threshold only when you send a message. If a reply crosses the threshold, the check waits for your next message.
 - Save each reconstructed conversation as a Pi compaction checkpoint. Requests, previews, and resumed sessions read the same checkpoint.
