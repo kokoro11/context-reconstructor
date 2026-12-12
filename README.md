@@ -75,20 +75,13 @@ To choose a custom threshold and protect user/assistant messages from compaction
 
 See [Settings](docs/settings.md) for the full configuration guide.
 
-## Limits and safety
+## Limits
 
 - While loaded, the extension replaces Pi's built-in compaction. Use `/reconstruct` in place of `/compact`.
-- Leave room for the planning guide, edit index, and reply. If they do not fit alongside the conversation, reconstruction stops without applying edits.
-- Planning makes additional requests to the selected model and uses its tokens. It never executes tools.
+- Reconstruction makes additional requests to current model.
 - The model chooses what information to retain. Use a focus and protected messages for information you need preserved.
-- Estimated token counts can differ from the model's reported usage.
-- Dropped content remains in the saved transcript. Reconstruction does not erase sensitive information from session files.
-- Each checkpoint adds its reconstructed messages to the session file. Model context shrinks while the file grows.
-- Keep the extension enabled when resuming a reconstructed session. To continue without it, select an earlier point in `/tree`.
-
-## Contributing
-
-Report problems on [GitHub Issues](https://github.com/kokoro11/context-reconstructor/issues). For local checks and architecture, read the [development guide](https://github.com/kokoro11/context-reconstructor/blob/master/DEV.md). Release changes are in the [changelog](CHANGELOG.md).
+- Each checkpoint adds its reconstructed messages to the session file.
+- Keep the extension enabled when resuming a reconstructed session.
 
 ## License
 
