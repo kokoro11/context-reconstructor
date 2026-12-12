@@ -40,7 +40,7 @@ After an automatic reconstruction attempt, the extension will not retry with unc
 
 Set it to `false` to check before every model request, including tool follow-ups and retries. In this mode there is no separate end-of-run check.
 
-Before sending a request, automatic reconstruction builds its index from the messages already prepared for that request. After a reply, automatic reconstruction uses the saved conversation on the active branch, just like `/reconstruct`.
+All modes index the messages saved on the active branch. Before a request, that includes the latest prompt or completed tool results. Changes made only to the outgoing request run after reconstruction.
 
 ## Planning and prompt caching
 

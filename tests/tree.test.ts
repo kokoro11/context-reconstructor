@@ -5,8 +5,8 @@ import { test } from "node:test";
 import { stripVTControlCharacters } from "node:util";
 import type { TranscriptContext } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
-import { initTheme, InteractiveMode, type TreeSelectorComponent } from "@earendil-works/pi-coding-agent";
-import { readRecord, RECORD_TYPE } from "../extensions/context-reconstructor/history.ts";
+import { initTheme, InteractiveMode, sessionEntryToContextMessages, type TreeSelectorComponent } from "@earendil-works/pi-coding-agent";
+import { readCheckpoint } from "../extensions/context-reconstructor/checkpoint.ts";
 import { answerText, fixture, userText } from "./fixture.ts";
 
 const treeSettings = { branchSummary: { reserveTokens: 2048 } };
@@ -60,13 +60,13 @@ test("the default tree shows the reconstruction checkpoint and selection restore
     const before = manager.getLeafId()!;
     await session.prompt("/reconstruct");
     const entry = manager.getLeafEntry();
-    assert.ok(entry?.type === "custom" && entry.customType === RECORD_TYPE);
+    assert.ok(entry?.type === "compaction");
     const checkpoint = entry.id;
     const entries = manager.getEntries().slice();
     const getTree = manager.getTree;
     const initial = openTree();
     const screen = stripVTControlCharacters(initial.render(120).join("\n"));
-    const stats = readRecord(entry.data)?.stats;
+    const stats = readCheckpoint(entry)?.result;
     assert.ok(stats && stats.tokensBefore !== null);
     assert.match(screen, /Original evidence\.[\s\S]*\[reconstruct\]/);
     assert.ok(screen.includes(`${stats.tokensBefore.toLocaleString()} → ${stats.tokensAfter.toLocaleString()} tokens`));
@@ -74,6 +74,21 @@ test("the default tree shows the reconstruction checkpoint and selection restore
     assert.equal(initial.getTreeList().getSelectedNode()?.entry.id, checkpoint);
     assert.equal(manager.getTree, getTree);
     assert.deepEqual(manager.getEntries(), entries);
+    const summary = sessionEntryToContextMessages(entry).find((message) => message.role === "compactionSummary");
+    assert.ok(summary);
+    const addMessage = Reflect.get(InteractiveMode.prototype, "addMessageToChat");
+    const cards: string[] = [];
+    const transcript = {
+      sessionManager: manager,
+      addCustomEntryToChat(card: Parameters<typeof state.renderEntry>[0]) {
+        cards.push(state.renderEntry(card, true, 2048)!);
+      },
+    };
+    addMessage.call(transcript, summary);
+    addMessage.call(transcript, summary, { messageId: checkpoint });
+    assert.equal(cards.length, 2);
+    assert.equal(cards[0], cards[1]);
+    assert.match(cards[0], /\[reconstruct\] Context reconstructed:[\s\S]*#2 truncate :Edited evidence\./);
 
     const select = async (entryId: string) => {
       const list = openTree(entryId).getTreeList();

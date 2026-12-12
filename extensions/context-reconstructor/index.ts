@@ -1,19 +1,18 @@
-/** Wire branch-local reconstruction into Pi's request, command, and session lifecycle. */
+/** Plan and save reconstructions at Pi's request and session boundaries. */
 
-import { isDeepStrictEqual } from "node:util";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import {
   SettingsManager,
   type AgentBeforeSettleEvent,
   type AgentEndEvent,
+  type CompactionEntryDraft,
   type ExtensionAPI,
   type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import { createEditedHistory } from "./edited-history.ts";
+import { checkpoint, NOTICE_TYPE, readCheckpoint, RECORD_TYPE } from "./checkpoint.ts";
 import { registerEditorProgress } from "./editor-progress.ts";
-import { registerFooterContext } from "./footer-context.ts";
 import {
-  indexHistory, protectHistory, readRecord, RECORD_TYPE, renderHistory, sessionTokens,
+  indexHistory, protectHistory, renderHistory, sessionTokens,
   type Edit, type HistoryProjection, type Row,
 } from "./history.ts";
 import { createNativeRequest } from "./native-request.ts";
@@ -23,19 +22,20 @@ import { registerHintPreview } from "./preview.ts";
 import { startReconstruction } from "./progress.ts";
 import { providerMessages, type PlannerModel } from "./request-context.ts";
 import type { PlanRejection } from "./script.ts";
+import { bindSessionContext, captureSessions } from "./session-context.ts";
 import { DEFAULT_SETTINGS, readSettings, threshold } from "./settings.ts";
 import { messageTokens } from "./token-size.ts";
-import { NOTICE_TYPE, registerTranscript, replyDetail, requestDetail, type CardDetail, type ReconstructionOutcome } from "./transcript.ts";
-import { registerTreeCheckpoints } from "./tree.ts";
+import { registerTranscript, replyDetail, requestDetail, type CardDetail, type ReconstructionOutcome } from "./transcript.ts";
+import { bindCheckpointView } from "./tree.ts";
 
-type Reconstruction = { status: "applied" } | { status: "unchanged" } | ReconstructionOutcome;
+type Reconstruction = { status: "applied"; draft: CompactionEntryDraft } | { status: "unchanged" } | ReconstructionOutcome;
 type ReconstructionOptions = {
-  tokensBefore: number | null;
+  tokensBefore: number;
   manual?: boolean;
   instructions?: string;
-  request?: AgentMessage[];
+  signal?: AbortSignal;
+  defer?: boolean;
 };
-const HISTORY_SHAPE_ERROR = "The request has a different number or type of history entries from the saved conversation.";
 
 function isConversationMessage(message: AgentMessage): boolean {
   return message.role !== "system" && !(message.role === "bashExecution" && message.excludeFromContext);
@@ -57,8 +57,8 @@ function estimateEditedTokens(messages: readonly AgentMessage[], rows: readonly 
     tokens += messageTokens(messages[i]);
   }
   for (let i = 0; i < rows.length; i++) {
-    const { key, block, reasoningTokens, edit } = rows[i];
-    if (block?.type === "thinking" && reasoningTokens !== undefined && !edit && !changes?.has(key)) {
+    const { key, block, reasoningTokens } = rows[i];
+    if (block?.type === "thinking" && reasoningTokens !== undefined && !changes?.has(key)) {
       // Pi's estimate already includes the visible thinking text.
       tokens += Math.max(0, reasoningTokens - Math.ceil(block.thinking.length / 4));
     }
@@ -67,14 +67,13 @@ function estimateEditedTokens(messages: readonly AgentMessage[], rows: readonly 
 }
 
 export default function contextReconstructor(pi: ExtensionAPI): void {
+  captureSessions();
   const transcript = registerTranscript(pi);
   registerEditorProgress(pi);
-  registerFooterContext(pi);
-  registerTreeCheckpoints(pi);
-  const editedHistory = createEditedHistory();
   const nativeRequest = createNativeRequest(pi);
   const { notice } = transcript;
-  let hasEdits = false;
+  let binding: ReturnType<typeof bindSessionContext>;
+  let releaseView: (() => void) | undefined;
   let active: ReturnType<typeof startReconstruction> | undefined;
   let shuttingDown = false;
   let atUserStart = false;
@@ -97,7 +96,6 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     atUserStart = false;
     lastAttempt = undefined;
     disarmAfterReply();
-    editedHistory.clear();
   }
 
   function alreadyAttempted(ctx: ExtensionContext): boolean {
@@ -106,7 +104,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     // Notices, usage and other metadata can advance the leaf without changing the conversation.
     for (let entry = manager.getLeafEntry(); entry; entry = entry.parentId ? manager.getEntry(entry.parentId) : undefined) {
       if (entry.id === lastAttempt.tip) return true;
-      if (entry.type === "context_edit" || entry.type === "compaction" || entry.type === "branch_summary" ||
+      if (entry.type === "context_edit" || (entry.type === "compaction" && !readCheckpoint(entry)) || entry.type === "branch_summary" ||
           entry.type === "custom_message" || (entry.type === "message" && isConversationMessage(entry.message))) return false;
     }
     return false;
@@ -140,8 +138,8 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     if (!reply || reply.stopReason === "error" || reply.stopReason === "aborted" || alreadyAttempted(ctx)) return;
     const manager = ctx.sessionManager;
     const tip = manager.getLeafEntry()?.id;
-    const tokens = sessionTokens(manager, () => manager.buildSessionProjection().messages, hasEdits);
-    if (tokens === null || tokens <= trigger) return;
+    const tokens = sessionTokens(manager, () => manager.buildSessionProjection().messages);
+    if (tokens <= trigger) return;
 
     // Pi builds full branch previews merely because a boundary handler is registered.
     // Keep the actionable event for eligible runs so Pi still owns continuations and its input queue.
@@ -150,7 +148,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
 
   async function afterAssistant(
     event: AgentBeforeSettleEvent, ctx: ExtensionContext, tip: string | undefined, tokensAtEnd: number,
-  ): Promise<void> {
+  ) {
     disarmAfterReply();
     const { context, outcome } = event;
     if (outcome !== "completed" || event.continue || context.pendingMessages.length || active) return;
@@ -158,39 +156,50 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     if (trigger === Infinity) return;
     const { contextMessages: messages, contextEntries: entries } = context;
     const manager = ctx.sessionManager;
-    const tokensBefore = manager.getLeafEntry()?.id === tip ? tokensAtEnd : sessionTokens(manager, messages, hasEdits);
-    if (tokensBefore === null || tokensBefore <= trigger) return;
-    const projection = event.entries.length ? manager.buildSessionProjection() : { messages, entries };
+    const draftRows = event.entries.length ? indexHistory({ messages }) : undefined;
+    const tokensBefore = draftRows ? estimateEditedTokens(messages, draftRows)
+      : manager.getLeafEntry()?.id === tip ? tokensAtEnd : sessionTokens(manager, messages);
+    if (tokensBefore <= trigger) return;
+    const projection = { messages, entries };
     if (!claimAutomatic(projection, ctx)) return;
-    reportOutcome(await reconstruct(projection, indexHistory(projection), ctx, { tokensBefore }));
+    const result = await reconstruct(projection, draftRows ?? indexHistory(projection), ctx, { tokensBefore, defer: true });
+    reportOutcome(result);
+    if (result.status === "applied") {
+      return { entries: [...event.entries, result.draft] };
+    }
   }
 
-  function restore(ctx: ExtensionContext): void {
+  function restore(): void {
     clearRun();
     nativeRequest.clear();
-    hasEdits = ctx.sessionManager.getBranch().some((entry) =>
-      entry.type === "custom" && entry.customType === RECORD_TYPE && readRecord(entry.data) !== undefined,
-    );
+  }
+
+  function shutdown(): void {
+    shuttingDown = true;
+    clearRun();
+    nativeRequest.stop();
+    binding?.release();
+    binding = undefined;
+    releaseView?.();
+    releaseView = undefined;
   }
 
   function planning(
     projection: HistoryProjection, rows: Row[], ctx: ExtensionContext, model: PlannerModel, instructions: string,
-    requestRows = false,
   ) {
     const requestSettings = SettingsManager.inMemory(pi.getSettings());
     const blockImages = requestSettings.getBlockImages();
-    const history = requestRows ? renderHistory(rows)
-      : (hasEdits ? editedHistory.read(projection, rows) : projection.messages);
+    const history = projection.messages;
     const { prefixMode, summaryGuide } = settings;
     const native = prefixMode ? nativeRequest.forPlanning(ctx, model, history, blockImages)
       : { model, messages: providerMessages(history, blockImages) };
     const source = { ...native, prefixMode };
-    return { history, source, requestSettings, buildPrompt: preparePlan(source, rows, instructions, summaryGuide) };
+    return { source, requestSettings, buildPrompt: preparePlan(source, rows, instructions, summaryGuide) };
   }
 
   async function reconstruct(
     projection: HistoryProjection, rows: Row[], ctx: ExtensionContext,
-    { tokensBefore, manual = false, instructions = "", request }: ReconstructionOptions,
+    { tokensBefore, manual = false, instructions = "", signal: requestSignal, defer = false }: ReconstructionOptions,
   ): Promise<Reconstruction> {
     if (active) return { status: "unchanged" };
     if (!ctx.model) return { status: "failed", reason: "Select a model before reconstructing." };
@@ -201,11 +210,10 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     const run = startReconstruction(ctx, manual);
     active = run;
     const { controller } = run;
-    const signal = ctx.signal ? AbortSignal.any([ctx.signal, controller.signal]) : controller.signal;
+    const parentSignal = requestSignal ?? ctx.signal;
+    const signal = parentSignal ? AbortSignal.any([parentSignal, controller.signal]) : controller.signal;
     try {
-      const requestRows = request !== undefined;
-      const { history, source, requestSettings, buildPrompt } = planning(projection, rows, ctx, model, instructions, requestRows);
-      const before = requestRows || tokensBefore === null ? estimateEditedTokens(history, rows) : tokensBefore;
+      const { source, requestSettings, buildPrompt } = planning(projection, rows, ctx, model, instructions);
       let previous: PreviousAttempt | undefined;
       for (let attempt = 1; ; attempt++) {
         const prompt = buildPrompt(previous);
@@ -229,25 +237,27 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
         let rejection: PlanRejection;
         if ("script" in plan) {
           const resolved = resolvePlan(plan.script, rows);
-          if ("record" in resolved) {
-            const { record, options } = resolved;
+          if ("options" in resolved) {
+            const { options, warning } = resolved;
             const messages = renderHistory(rows, options);
             const tokensAfter = estimateEditedTokens(messages, rows, options.changes);
-            if (tokensAfter < before) {
-              record.script = plan.script;
-              record.stats = { kept: rows.length - record.edits.length, tokensBefore: before, tokensAfter };
-              if (before > 0) {
-                record.stats.cacheHitRate = plan.response.usage.cacheRead / before;
+            if (tokensAfter < tokensBefore) {
+              let dropped = 0;
+              let summaries = (options.rangeSummaries?.size ?? 0) + Number(Boolean(options.summary));
+              for (const edit of options.changes.values()) {
+                if (edit === null) dropped++;
+                else if (edit.summary) summaries++;
               }
-              pi.appendEntry(RECORD_TYPE, record);
-              const checkpoint = ctx.sessionManager.getLeafEntry()!;
-              if (record.summary !== undefined) {
-                // Match the timestamp used when this tail summary is replayed from the saved record.
-                messages[messages.length - 1].timestamp = Date.parse(checkpoint.timestamp);
+              const details = checkpoint(messages, {
+                script: plan.script, warning, dropped, summaries,
+                kept: rows.length - options.changes.size, truncated: options.changes.size - dropped,
+                tokensBefore, tokensAfter, cacheHitRate: plan.response.usage.cacheRead / tokensBefore,
+              });
+              const draft: CompactionEntryDraft = { type: "compaction", summary: "", firstKeptEntryId: null, details };
+              if (!defer) {
+                binding!.save(details);
               }
-              editedHistory.remember(projection, messages, { tip: checkpoint.id, newTailSummary: !!record.summary, request });
-              hasEdits = true;
-              return { status: "applied" };
+              return { status: "applied", draft };
             }
             rejection = { reason: "The edit plan would not reduce the context size.", retry: true };
           } else {
@@ -278,8 +288,16 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
   }
 
   pi.on("session_start", (_event, ctx) => {
-    restore(ctx);
+    restore();
     settings = readSettings(pi, (message) => notice(message, "warning"));
+    binding = bindSessionContext(ctx.sessionManager, (signal) => beforeRequest(ctx, signal), (messages) => {
+      if (settings.prefixMode) nativeRequest.expect(ctx, messages);
+    }, shutdown);
+    if (!binding) {
+      notice("This Pi installation cannot read reconstruction checkpoints.", "warning");
+      return;
+    }
+    if (ctx.mode === "tui") releaseView = bindCheckpointView(ctx.sessionManager);
     if (settings.prefixMode) nativeRequest.start(ctx);
     if (settings.noMidRunTrigger && settings.trigger.type !== "never") {
       pi.on("agent_end", armAfterReply);
@@ -309,16 +327,11 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
   pi.on("session_before_switch", guardManualReconstruction);
   pi.on("session_before_fork", guardManualReconstruction);
   pi.on("session_before_tree", guardManualReconstruction);
-  pi.on("session_tree", (_event, ctx) => restore(ctx));
-  pi.on("session_shutdown", () => {
-    shuttingDown = true;
-    clearRun();
-    nativeRequest.stop();
-  });
+  pi.on("session_tree", restore);
+  pi.on("session_shutdown", shutdown);
 
-  // Pi's built-in compaction rewrites the transcript head even with a custom
-  // summary. Use the request hook instead, where the original prefix survives.
   pi.on("session_before_compact", (event) => {
+    if (!binding) return;
     if (event.reason === "manual") notice("Use /reconstruct to edit this session's context.");
     return { cancel: true };
   });
@@ -326,56 +339,35 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
   pi.registerCommand("reconstruct", {
     description: "Reconstruct context with an Edit-Script; optional text guides the model",
     handler: async (args, ctx) => {
+      if (!binding) {
+        notice("This Pi installation cannot save reconstruction checkpoints.", "warning");
+        return;
+      }
       if (!ctx.isIdle() || active) {
         notice("Wait for the current request to finish before reconstructing.", "warning");
         return;
       }
       const projection = ctx.sessionManager.buildSessionProjection();
       const rows = indexHistory(projection);
-      const tokensBefore = sessionTokens(ctx.sessionManager, projection.messages, hasEdits);
+      const tokensBefore = sessionTokens(ctx.sessionManager, projection.messages);
       reportOutcome(await reconstruct(projection, rows, ctx, { tokensBefore, manual: true, instructions: args.trim() }));
     },
   });
   registerHintPreview(pi, () => settings.protectedMessages,
     (projection, rows, ctx, model, args) => planning(projection, rows, ctx, model, args).buildPrompt());
 
-  async function projectRequest(from: AgentMessage[], ctx: ExtensionContext): Promise<AgentMessage[] | undefined> {
-    // A submitted user prompt permits one check. Tool turns and retries still
-    // get the edited history, but never rearm the check.
+  function beforeRequest(ctx: ExtensionContext, signal?: AbortSignal): Promise<void> | undefined {
     const mayTrigger = !settings.noMidRunTrigger || atUserStart;
     atUserStart = false;
-    const trigger = mayTrigger ? threshold(settings.trigger, pi, ctx.model) : Infinity;
-    const check = !active && trigger !== Infinity && !alreadyAttempted(ctx);
-    const replay = hasEdits;
-    if (!replay && !check) return;
-    const tokensBefore = check ? sessionTokens(ctx.sessionManager, from, replay) : null;
-    const needsPlan = tokensBefore !== null && tokensBefore > trigger;
-    if (!replay && !needsPlan) return;
-    if (replay && !needsPlan && editedHistory.canReuseRequest(ctx.sessionManager, from)) return editedHistory.request(from);
-    const projection = ctx.sessionManager.buildSessionProjection();
-    const plan = needsPlan && claimAutomatic(projection, ctx);
-    if (!plan && !replay) return;
-    const request = isDeepStrictEqual(projection.messages, from) ? undefined : from;
-    const rows = request ? indexHistory(projection, request) : indexHistory(projection);
-    if (!rows) {
-      reportOutcome({ status: "failed", reason: HISTORY_SHAPE_ERROR });
-      return;
-    }
-    if (plan) {
-      const result = await reconstruct(projection, rows, ctx, { tokensBefore, request });
-      if (result.status === "applied") return editedHistory.request(from);
-      reportOutcome(result);
-    }
-    if (replay) {
-      if (request) return editedHistory.remember(projection, renderHistory(rows), { request });
-      editedHistory.read(projection, rows);
-      return editedHistory.request(from);
-    }
+    if (!mayTrigger || active || signal?.aborted) return;
+    const trigger = threshold(settings.trigger, pi, ctx.model);
+    if (trigger === Infinity || alreadyAttempted(ctx)) return;
+    const manager = ctx.sessionManager;
+    let projected: HistoryProjection | undefined;
+    const tokensBefore = sessionTokens(manager, () => (projected ??= manager.buildSessionProjection()).messages);
+    if (tokensBefore <= trigger) return;
+    const projection = projected ?? manager.buildSessionProjection();
+    if (!claimAutomatic(projection, ctx)) return;
+    return reconstruct(projection, indexHistory(projection), ctx, { tokensBefore, signal }).then(reportOutcome);
   }
-
-  pi.on("context_with_system", async (event, ctx) => {
-    const messages = await projectRequest(event.messages, ctx);
-    if (settings.prefixMode) nativeRequest.expect(ctx, messages ?? event.messages);
-    if (messages) return { messages };
-  });
 }

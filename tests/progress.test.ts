@@ -10,7 +10,7 @@ import {
   type AgentSession, type ExtensionUIContext,
 } from "@earendil-works/pi-coding-agent";
 import { Container, getKeybindings, type TUI } from "@earendil-works/pi-tui";
-import { RECORD_TYPE } from "../extensions/context-reconstructor/history.ts";
+import { readCheckpoint } from "../extensions/context-reconstructor/checkpoint.ts";
 import { answerText, fixture, LONG_ANSWER, userText } from "./fixture.ts";
 
 function deferred<T>() {
@@ -130,7 +130,7 @@ test("Escape cancels automatic reconstruction without dropping Pi's queued follo
     assert.ok(outgoing);
     assert.equal(answerText(outgoing), LONG_ANSWER);
     assert.equal(userText(outgoing), "initial request\nfollow-up request");
-    assert.equal(manager.getBranch().some((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE), false);
+    assert.equal(manager.getBranch().some(readCheckpoint), false);
     assert.ok(chat.some((line) => line.includes("Reconstruction was cancelled.")));
     assert.equal(editor.border(), idleBorder);
     assert.equal(editor.listening(), false);

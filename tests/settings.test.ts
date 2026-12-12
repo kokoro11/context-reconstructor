@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { contentText, getCurrentSystemMessage, getSystemMessageText, type TranscriptContext } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import { RECORD_TYPE } from "../extensions/context-reconstructor/history.ts";
+import { readCheckpoint } from "../extensions/context-reconstructor/checkpoint.ts";
 import { answerText, fixture, LONG_ANSWER, userText } from "./fixture.ts";
 
 test("a reply below the reconstruction threshold needs no new session projection at settlement", async () => {
@@ -60,7 +60,7 @@ test("the default trigger uses the model's reserveTokens setting", async () => {
     ]);
     await session.prompt("First check.");
     await session.prompt("Second check.");
-    assert.ok(manager.getBranch().some((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE));
+    assert.ok(manager.getBranch().some(readCheckpoint));
     await session.prompt("Continue.");
     assert.equal(faux.getPendingResponseCount(), 0);
     assert.deepEqual(errors, []);
@@ -91,7 +91,7 @@ for (const trigger of [
         (context) => { outgoing = context; return fauxAssistantMessage("continued"); },
       ]);
       await session.prompt("first request");
-      assert.ok(manager.getBranch().some((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE));
+      assert.ok(manager.getBranch().some(readCheckpoint));
       await session.prompt("continue");
       assert.equal(answerText(outgoing), "evidence");
       assert.equal(userText(outgoing), "first request\ncontinue");

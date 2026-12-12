@@ -56,7 +56,7 @@ Result cards show edit and summary counts, estimated token savings, and the comp
 
 After reconstruction, the built-in footer shows `?` for context usage until a model reply reports the new count.
 
-`/tree` shows a `[reconstruct]` checkpoint with estimated token counts before and after each successful reconstruction. Select it to continue with those edits, or select an earlier point to resume from that history. If the checkpoint is missing, look for `[custom: context-reconstructor]` in the tree's **All** filter.
+`/tree` shows a `[reconstruct]` checkpoint with estimated token counts before and after each successful reconstruction. Select it to continue with those edits, or select an earlier point to resume from that history.
 
 ## Configuration
 
@@ -83,6 +83,8 @@ See [Settings](docs/settings.md) for the full configuration guide.
 - The model chooses what information to retain. Use a focus and protected messages for information you need preserved.
 - Estimated token counts can differ from the model's reported usage.
 - Dropped content remains in the saved transcript. Reconstruction does not erase sensitive information from session files.
+- Each checkpoint adds its reconstructed messages to the session file. Model context shrinks while the file grows.
+- Keep the extension enabled when resuming a reconstructed session. To continue without it, select an earlier point in `/tree`.
 
 ## Contributing
 

@@ -10,8 +10,8 @@ function followsCall(row: Row): boolean {
 export function planToolHistory(
   rows: readonly Row[], targets: readonly number[], edits: ReadonlyMap<string, Edit>, start: number,
   rangeSummaries?: ReadonlyMap<string, string>,
-): { detached?: string[] } | PlanRejection {
-  let keys: string[] | undefined;
+): { detached?: Set<string> } | PlanRejection {
+  let keys: Set<string> | undefined;
   let checkedThrough = 0;
   // Targets are ordered by row, so several edits in the same exchange need only one check.
   for (const target of targets) {
@@ -30,11 +30,11 @@ export function planToolHistory(
     let changedSignedThinking = false;
     let firstSignedThinking = -1;
     while (i < rows.length && rows[i].message === assistant) {
-      const { key, block, edit, detached } = rows[i];
-      if (block?.type === "toolCall" && !edit && !detached) {
+      const { key, block } = rows[i];
+      if (block?.type === "toolCall") {
         (calls ??= new Map()).set(block.id, { index: i });
       }
-      if (block?.type === "thinking" && block.thinkingSignature && !edit) {
+      if (block?.type === "thinking" && block.thinkingSignature) {
         if (edits.has(key)) changedSignedThinking = true;
         else if (firstSignedThinking === -1) firstSignedThinking = i;
       }
@@ -42,7 +42,7 @@ export function planToolHistory(
     }
     while (i < rows.length && followsCall(rows[i])) {
       const row = rows[i];
-      if (calls && !row.detached && row.role === "TOOLRESULT" && row.message.role === "toolResult") {
+      if (calls && row.message.role === "toolResult") {
         const call = calls.get(row.message.toolCallId);
         if (call) call.result = i;
       }
@@ -83,7 +83,7 @@ export function planToolHistory(
         const edit = edits.get(row.key);
         if (edit === null) continue;
         if (row.role === "SUMMARY" || edit?.summary ||
-            (row.message.role === "toolResult" && (row.detached || detached?.has(j)))) {
+            (row.message.role === "toolResult" && detached?.has(j))) {
           detachBatch = true;
           break;
         }
@@ -108,7 +108,7 @@ export function planToolHistory(
         };
       }
       earliest = Math.min(earliest, index);
-      (keys ??= []).push(row.key);
+      (keys ??= new Set()).add(row.key);
     }
     if (earliest < start) {
       return {

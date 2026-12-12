@@ -9,6 +9,7 @@ import {
   type AgentSession, type ExtensionFactory, type ExtensionUIContext, type SessionEntry, type Theme,
 } from "@earendil-works/pi-coding-agent";
 import contextReconstructor from "../extensions/context-reconstructor/index.ts";
+import { checkpointCard } from "../extensions/context-reconstructor/checkpoint.ts";
 
 export const LONG_ANSWER = "large evidence ".repeat(600);
 
@@ -54,7 +55,8 @@ export async function fixture(
   });
   const errors: unknown[] = [];
   const theme = { fg: (_color: string, text: string) => text, bg: (_color: string, text: string) => text } as Theme;
-  const renderEntry = (entry: SessionEntry, expanded = false, width = 132) => {
+  const renderEntry = (source: SessionEntry, expanded = false, width = 132) => {
+    const entry = checkpointCard(source) ?? source;
     const options = { expanded, keyText: () => "ctrl+o", keyHint: (_key: string, description: string) => `ctrl+o ${description}` };
     const runner = session.extensionRunner;
     const component = entry.type === "custom"

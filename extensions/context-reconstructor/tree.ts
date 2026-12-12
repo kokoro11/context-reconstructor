@@ -1,13 +1,20 @@
-/** Show existing edit records as checkpoints in Pi's native tree. */
+/** Render native reconstruction checkpoints in Pi's tree and transcript. */
 
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import {
-  InteractiveMode, type ExtensionAPI, type ExtensionContext, type SessionTreeNode,
+  InteractiveMode, type CustomEntry, type ExtensionContext, type SessionTreeNode,
 } from "@earendil-works/pi-coding-agent";
-import { readRecord, RECORD_TYPE } from "./history.ts";
+import { checkpointCard, readCheckpoint } from "./checkpoint.ts";
 
 type ReadonlySessionManager = ExtensionContext["sessionManager"];
-type ShowTree = (this: { sessionManager: ReadonlySessionManager }, initialSelectedId?: string) => void;
-const host = InteractiveMode.prototype as unknown as { showTreeSelector?: ShowTree };
+type View = { sessionManager: ReadonlySessionManager; addCustomEntryToChat(entry: CustomEntry): void };
+type ShowTree = (this: View, initialSelectedId?: string) => void;
+type AddMessage = (this: View, message: AgentMessage, options?: { messageId?: string }) => void;
+const host = InteractiveMode.prototype as unknown as {
+  showTreeSelector?: ShowTree;
+  addMessageToChat?: AddMessage;
+  addCustomEntryToChat?: View["addCustomEntryToChat"];
+};
 const sessions = new WeakMap<ReadonlySessionManager, number>();
 let subscriptions = 0;
 let restoreTree: (() => void) | undefined;
@@ -17,29 +24,26 @@ function showCheckpoints(tree: SessionTreeNode[]): SessionTreeNode[] {
   while (pending.length) {
     const node = pending.pop()!;
     const entry = node.entry;
-    if (entry.type === "custom" && entry.customType === RECORD_TYPE) {
-      const record = readRecord(entry.data);
-      if (record) {
-        const before = record.stats?.tokensBefore;
-        const after = record.stats?.tokensAfter;
-        node.entry = {
-          type: "custom_message", id: entry.id, parentId: entry.parentId, timestamp: entry.timestamp,
-          customType: "reconstruct", display: false,
-          content: typeof before === "number" && typeof after === "number"
-            ? `${before.toLocaleString()} → ${after.toLocaleString()} tokens`
-            : "Context reconstructed",
-        };
-      }
+    const record = readCheckpoint(entry);
+    if (record) {
+      const { tokensBefore, tokensAfter } = record.result;
+      node.entry = {
+        type: "custom_message", id: entry.id, parentId: entry.parentId, timestamp: entry.timestamp,
+        customType: "reconstruct", display: false,
+        content: `${tokensBefore.toLocaleString()} → ${tokensAfter.toLocaleString()} tokens`,
+      };
     }
     for (const child of node.children) pending.push(child);
   }
   return tree;
 }
 
-function showCheckpointsFor(manager: ReadonlySessionManager): (() => void) | undefined {
+export function bindCheckpointView(manager: ReadonlySessionManager): (() => void) | undefined {
   if (!restoreTree) {
     const showTree = host.showTreeSelector;
-    if (typeof showTree !== "function") return;
+    const addMessage = host.addMessageToChat;
+    if (typeof showTree !== "function" || typeof addMessage !== "function" ||
+        typeof host.addCustomEntryToChat !== "function") return;
     const show: ShowTree = function (initialSelectedId) {
       const manager = this.sessionManager;
       if (!sessions.has(manager)) return showTree.call(this, initialSelectedId);
@@ -55,9 +59,23 @@ function showCheckpointsFor(manager: ReadonlySessionManager): (() => void) | und
         else Reflect.deleteProperty(manager, "getTree");
       }
     };
+    const add: AddMessage = function (message, options) {
+      const manager = this.sessionManager;
+      if (message.role === "compactionSummary" && message.summary === "" && sessions.has(manager)) {
+        const source = options?.messageId ? manager.getEntry(options.messageId) : manager.buildContextEntries()[0];
+        const card = checkpointCard(source);
+        if (card) {
+          this.addCustomEntryToChat(card);
+          return;
+        }
+      }
+      addMessage.call(this, message, options);
+    };
     host.showTreeSelector = show;
+    host.addMessageToChat = add;
     restoreTree = () => {
       if (host.showTreeSelector === show) host.showTreeSelector = showTree;
+      if (host.addMessageToChat === add) host.addMessageToChat = addMessage;
     };
   }
   sessions.set(manager, (sessions.get(manager) ?? 0) + 1);
@@ -71,15 +89,4 @@ function showCheckpointsFor(manager: ReadonlySessionManager): (() => void) | und
       restoreTree = undefined;
     }
   };
-}
-
-export function registerTreeCheckpoints(pi: ExtensionAPI): void {
-  let release: (() => void) | undefined;
-  pi.on("session_start", (_event, ctx) => {
-    if (ctx.mode === "tui") release = showCheckpointsFor(ctx.sessionManager);
-  });
-  pi.on("session_shutdown", () => {
-    release?.();
-    release = undefined;
-  });
 }

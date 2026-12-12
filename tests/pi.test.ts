@@ -1,4 +1,4 @@
-/** Exercise reconstruction through Pi's real request hooks with a scripted model. */
+/** Exercise reconstruction through Pi's real sessions with a scripted model. */
 
 import assert from "node:assert/strict";
 import { join } from "node:path";
@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { contentText, getCurrentTools, type TranscriptContext } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { estimateTokens, SessionManager } from "@earendil-works/pi-coding-agent";
-import { readRecord, RECORD_TYPE } from "../extensions/context-reconstructor/history.ts";
+import { readCheckpoint, RECORD_TYPE } from "../extensions/context-reconstructor/checkpoint.ts";
 import { answerText, fixture, LONG_ANSWER, userText } from "./fixture.ts";
 
 function plan(script: string) {
@@ -47,7 +47,7 @@ test("automatic reconstruction replaces a rejected draft before sending the edit
         requests.push(context);
         planningLevels.push(options?.reasoning);
         assertRequestCard(renderEntry(manager.getLeafEntry()!, true, 2048), context);
-        assert.equal(manager.getBranch().some((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE), false);
+        assert.equal(manager.getBranch().some(readCheckpoint), false);
         return plan('#2 start\n#2 truncate :short evidence\nsummary>\nimportant fact');
       },
       (context) => { requests.push(context); return fauxAssistantMessage("finished"); },
@@ -73,7 +73,7 @@ test("automatic reconstruction replaces a rejected draft before sending the edit
     assert.equal(userText(requests[3]),
       'original request\n<context_message role="summary">\nimportant fact\n</context_message>\nnew prompt');
     assert.equal(requests[3].messages.some((m) => m.role === "assistant" && m.stopReason === "toolUse"), false);
-    assert.equal(manager.getBranch().some((entry) => entry.type === "compaction"), false);
+    assert.ok(manager.getBranch().some(readCheckpoint));
     assert.ok(chat.some((line) => /asking for a new plan/i.test(line)));
     assert.match(chat.at(-1) ?? "", /\[reconstruct\].*0 entries dropped, 1 entry truncated; 2 entries kept, 1 summary written/);
     const acceptedUsage = manager.getBranch().findLast((entry) => entry.type === "usage" && entry.kind === RECORD_TYPE);
@@ -101,7 +101,7 @@ test("an automatic request rejects a larger edit and sends the accepted checkpoi
       },
       (context) => {
         assert.match(hintText(context), /The edit plan would not reduce the context size\./);
-        assert.equal(manager.getBranch().some((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE), false);
+        assert.equal(manager.getBranch().some(readCheckpoint), false);
         return plan("#2 start\n#2 drop\nsummary>\nKeep the evidence.");
       },
       (context) => { outgoing = context; return fauxAssistantMessage("Continued."); },
@@ -109,9 +109,9 @@ test("an automatic request rejects a larger edit and sends the accepted checkpoi
     ]);
     await session.prompt("Initial request.");
     await session.prompt("Continue.");
-    const checkpoint = manager.getBranch().find((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE);
-    assert.ok(checkpoint?.type === "custom");
-    const stats = readRecord(checkpoint.data)?.stats;
+    const checkpoint = manager.getBranch().find(readCheckpoint);
+    assert.ok(checkpoint?.type === "compaction");
+    const stats = readCheckpoint(checkpoint)?.result;
     assert.ok(stats);
     assert.equal(stats.tokensBefore, tokensBefore);
     assert.equal(stats.tokensAfter, outgoing.messages.reduce((total, message) => total + estimateTokens(message), 0));
@@ -119,70 +119,11 @@ test("an automatic request rejects a larger edit and sends the accepted checkpoi
     const summary = outgoing.messages.at(-1);
     assert.ok(summary?.role === "user");
     assert.match(contentText(summary.content), /Keep the evidence\./);
-    assert.equal(summary.timestamp, Date.parse(checkpoint.timestamp));
+    assert.equal(summary.timestamp, readCheckpoint(checkpoint)?.messages.at(-1)?.timestamp);
     await session.prompt("Follow up.");
     assert.deepEqual(following.messages[outgoing.messages.length - 1], summary);
     assert.equal(faux.getPendingResponseCount(), 0, chat.at(-1));
   } finally {
-    session.dispose();
-  }
-});
-
-test("a request after a saved reconstruction can reuse the edited history without building the branch view", async () => {
-  const { session, faux, manager, errors } = await fixture(false);
-  try {
-    faux.setResponses([fauxAssistantMessage(LONG_ANSWER), plan("#2 start\n#2 truncate :Short evidence.")]);
-    await session.prompt("Initial question.");
-    await session.prompt("/reconstruct");
-    manager.appendMessage({ role: "user", content: "Continue.", timestamp: Date.now() });
-    const incoming = manager.buildSessionProjection().messages;
-    const buildProjection = manager.buildSessionProjection;
-    manager.buildSessionProjection = () => { throw new Error("The cached request should not need a branch view"); };
-    try {
-      const outgoing = await session.extensionRunner.emitContext(incoming);
-      const answer = outgoing.find((message) => message.role === "assistant");
-      assert.deepEqual(answer?.content, [fauxText("Short evidence.")]);
-      assert.equal(await session.extensionRunner.emitContext(incoming), outgoing);
-    } finally {
-      manager.buildSessionProjection = buildProjection;
-    }
-    assert.deepEqual(errors, []);
-  } finally {
-    session.dispose();
-  }
-});
-
-test("an already attempted request skips the branch view until the conversation advances", async () => {
-  const { session, faux, manager, errors } = await fixture(false, undefined, {
-    "context-reconstructor": { noMidRunTrigger: false, trigger: { type: "context-tokens", value: 1500 } },
-  });
-  const buildProjection = manager.buildSessionProjection;
-  try {
-    const plannedFor: string[] = [];
-    const retained = LONG_ANSWER.slice(0, 6400).trimEnd();
-    faux.setResponses([
-      fauxAssistantMessage(LONG_ANSWER),
-      (context) => { plannedFor.push(userText(context)); return plan(`#2 start\n#2 truncate :${retained}`); },
-      (context) => { plannedFor.push(userText(context)); return plan("#1 start\n#1 keep"); },
-    ]);
-    await session.prompt("Initial question.");
-    const first = buildProjection.call(manager).messages;
-    const edited = await session.extensionRunner.emitContext(first);
-    assert.deepEqual(edited.find((message) => message.role === "assistant")?.content, [fauxText(retained)]);
-    assert.equal(plannedFor.length, 1);
-
-    manager.buildSessionProjection = () => { throw new Error("The same request should not need a branch view"); };
-    assert.deepEqual(await session.extensionRunner.emitContext(first), edited);
-    assert.deepEqual(errors, []);
-    assert.equal(plannedFor.length, 1);
-
-    manager.buildSessionProjection = buildProjection;
-    manager.appendMessage({ role: "user", content: "New question.", timestamp: Date.now() });
-    await session.extensionRunner.emitContext(manager.buildSessionProjection().messages);
-    assert.equal(plannedFor.length, 2);
-    assert.match(plannedFor[1], /New question\./);
-  } finally {
-    manager.buildSessionProjection = buildProjection;
     session.dispose();
   }
 });
@@ -230,7 +171,7 @@ test("manual edits survive restart, reindex summaries, and stay on the branch th
     forkPoint = first.manager.getLeafId()!;
     await first.session.prompt("/reconstruct focus on evidence");
     assert.equal(first.faux.getPendingResponseCount(), 0);
-    assert.equal(first.manager.getBranch().filter((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE).length, 1);
+    assert.equal(first.manager.getBranch().filter(readCheckpoint).length, 1);
     cacheLabel = first.chat.at(-1)?.match(/\(CH\d+\.\d%\)/)?.[0];
     assert.ok(cacheLabel);
     assert.deepEqual(first.errors, []);
@@ -241,7 +182,8 @@ test("manual edits survive restart, reindex summaries, and stay on the branch th
   const reloaded = SessionManager.open(first.manager.getSessionFile()!, join(first.manager.getCwd(), "sessions"));
   const { session, faux, manager, errors, renderEntry } = await fixture(false, reloaded);
   try {
-    const savedCard = manager.getBranch().find((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE)!;
+    await session.reload();
+    const savedCard = manager.getBranch().find(readCheckpoint)!;
     assert.doesNotMatch(renderEntry(savedCard) ?? "", /first summary/);
     const headline = renderEntry(savedCard, true, 2048)?.split("\n")[0];
     assert.match(headline ?? "", /-\d+ tokens, [\d.]+% compressed/);
@@ -256,9 +198,9 @@ test("manual edits survive restart, reindex summaries, and stay on the branch th
     ]);
     await session.prompt("/reconstruct");
     const nextCard = manager.getLeafEntry();
-    assert.ok(savedCard.type === "custom" && nextCard?.type === "custom");
-    const firstStats = readRecord(savedCard.data)?.stats;
-    const nextStats = readRecord(nextCard.data)?.stats;
+    assert.ok(savedCard.type === "compaction" && nextCard?.type === "compaction");
+    const firstStats = readCheckpoint(savedCard)?.result;
+    const nextStats = readCheckpoint(nextCard)?.result;
     assert.ok(firstStats && nextStats);
     assert.equal(nextStats.tokensBefore, firstStats.tokensAfter);
     await session.prompt("continue here");
@@ -269,7 +211,7 @@ test("manual edits survive restart, reindex summaries, and stay on the branch th
     assert.doesNotMatch(userText(requests[1]), /first summary/);
     assert.equal(answerText(requests[1]), "manual evidence");
     assert.equal(answerText(requests[2]), LONG_ANSWER);
-    assert.equal(manager.getBranch().some((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE), false);
+    assert.equal(manager.getBranch().some(readCheckpoint), false);
     assert.deepEqual(errors, []);
   } finally {
     session.dispose();
@@ -299,14 +241,14 @@ test("manual progress shows the guide, reused conversation and hint, then shows 
     assert.ok(system);
     const tokensAfter = estimateTokens(system) + 4 + 4; // User and edited assistant text.
     await session.prompt("/reconstruct keep the evidence");
-    assert.deepEqual(manager.buildSessionProjection().messages, messages);
+    assert.equal(contentText(manager.buildSessionProjection().messages.find((message) => message.role === "assistant")!.content), "short evidence");
     assert.match(chatDuringPlanning ?? "", /\[reconstruct\].*ctrl\+o.*planning prompt/);
     const usage = manager.getBranch().find((entry) => entry.type === "usage" && entry.kind === RECORD_TYPE);
     assert.ok(usage?.type === "usage");
     const cachePercent = (100 * usage.usage.cacheRead / sessionTokens).toFixed(1);
     const checkpoint = manager.getLeafEntry();
-    assert.ok(checkpoint?.type === "custom");
-    const stats = readRecord(checkpoint.data)?.stats;
+    assert.ok(checkpoint?.type === "compaction");
+    const stats = readCheckpoint(checkpoint)?.result;
     assert.equal(stats?.tokensBefore, sessionTokens);
     assert.equal(stats?.tokensAfter, tokensAfter);
     const delta = sessionTokens - tokensAfter;
@@ -457,7 +399,7 @@ test("retries a result deletion that would reformat a call before start", async 
       plan("#3 start\n#3 drop\nsummary>\nDiscard this draft."),
       (context) => {
         assert.match(userText(context), /#2 TOOLCALL.*Use #2 start or earlier/);
-        assert.equal(manager.getBranch().some((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE), false);
+        assert.equal(manager.getBranch().some(readCheckpoint), false);
         return plan("#2 start\n#3 drop");
       },
       (context) => { outgoing = context; return fauxAssistantMessage("continued"); },
@@ -491,7 +433,7 @@ test("rejects tool calls and unfinished scripts before applying a complete text 
       },
       (context) => {
         assert.match(hintText(context), /Previous edit plan:\n#2 start\n#2 drop\n\nPrevious attempt rejected:.*output limit/);
-        assert.equal(manager.getBranch().some((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE), false);
+        assert.equal(manager.getBranch().some(readCheckpoint), false);
         return fauxAssistantMessage([fauxThinking("internal thoughts"), fauxText('#2 start\n#2 truncate :usable evidence')]);
       },
       (context) => { outgoing = context; return fauxAssistantMessage("continued"); },
@@ -524,7 +466,7 @@ test("manual reconstruction explains failed attempts without a separate no-op ca
       plan(rejectedDraft),
       (context) => {
         assert.match(hintText(context), /Previous attempt rejected: Line 3: #2 truncate: the entry is protected\./);
-        assert.equal(manager.getBranch().some((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE), false);
+        assert.equal(manager.getBranch().some(readCheckpoint), false);
         return fauxAssistantMessage("The opening evidence looks useful.");
       },
       fauxAssistantMessage("", { stopReason: "error", errorMessage: "Scripted provider failure." }),
@@ -637,7 +579,7 @@ test("an isolated format retry sends the same guide and full conversation with t
       (context, options) => {
         requests.push(context);
         planningLevels.push(options?.reasoning);
-        assert.equal(manager.getBranch().some((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE), false);
+        assert.equal(manager.getBranch().some(readCheckpoint), false);
         return plan(corrected);
       },
       (context) => { requests.push(context); return fauxAssistantMessage("continued"); },
@@ -699,7 +641,7 @@ test("planning reports insufficient room without dropping conversation messages"
     faux.setResponses([plan("#1 start\n#1 drop")]);
     await session.prompt("/reconstruct");
     assert.equal(faux.getPendingResponseCount(), 1);
-    assert.equal(manager.getBranch().some((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE), false);
+    assert.equal(manager.getBranch().some(readCheckpoint), false);
     assert.match(chat.at(-1) ?? "", /conversation and its edit index exceed the model's context window/i);
     assert.deepEqual(errors, []);
   } finally {
@@ -722,7 +664,7 @@ test("keeps the original history after three plans without a start line", async 
     await session.prompt("/reconstruct");
     assert.match(chat.at(-1) ?? "", /first line must be #N start/i);
     assert.equal(faux.getPendingResponseCount(), 1);
-    assert.equal(manager.getBranch().some((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE), false);
+    assert.equal(manager.getBranch().some(readCheckpoint), false);
     await session.prompt("continue");
     assert.equal(answerText(outgoing), LONG_ANSWER);
   } finally {
@@ -753,7 +695,7 @@ test("a standalone rejection marker requests one fresh draft and a second reject
     await session.prompt("initial request");
     await session.prompt("/reconstruct keep the evidence");
     assert.match(chat.at(-1) ?? "", /Reconstruction failed: The model flagged this edit plan/);
-    assert.equal(manager.getBranch().some((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE), false);
+    assert.equal(manager.getBranch().some(readCheckpoint), false);
     await session.prompt("continue");
     assert.equal(answerText(outgoing), LONG_ANSWER);
     assert.deepEqual(errors, []);
@@ -781,7 +723,7 @@ test("discard an in-flight plan when the active branch changes", async () => {
     finish(plan("#1 start\n#1 drop"));
     await reconstruction;
 
-    assert.equal(manager.getEntries().some((entry) => entry.type === "custom" && entry.customType === RECORD_TYPE), false);
+    assert.equal(manager.getEntries().some(readCheckpoint), false);
     assert.deepEqual(errors, []);
   } finally {
     session.dispose();

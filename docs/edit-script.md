@@ -12,7 +12,7 @@ Previews use up to 128 UTF-8 bytes of source text per entry and shrink when the 
 
 Thinking entries can be opaque. They show a preview only when the provider supplies readable text.
 
-When applying edits to a request, the extension matches history by message count and ordered message types, including the block types within assistant messages. Content changes from other extensions are kept for entries that the edit plan leaves alone. If the count or types differ, reconstruction reports an error and leaves that request as it was, without asking for another plan.
+The index comes from the active branch's saved conversation. Changes that another extension makes only to an outgoing request stay with that request.
 
 ## Example
 
@@ -94,8 +94,8 @@ Cancellation, failure, and a plan that keeps everything leave the existing conte
 
 ## Results and cache measurements
 
-The result card compares the session's token count before reconstruction with an estimate of the edited conversation. The estimate includes summary markup and reported hidden reasoning tokens where available. The card and tree use the saved counts, so later messages do not change them.
+The result card compares the session's token count before reconstruction with an estimate of the edited conversation. The estimate includes summary markup and reported hidden reasoning tokens where available. Pi saves the edited conversation at that checkpoint, so later messages do not change the card or the tree count.
 
-`CH` divides the cache tokens read by the accepted planning request by the context token count before reconstruction. A retry can exceed 100% when the provider also cached part of the planning message. The card omits the token change and `CH` when no starting count is available.
+`CH` divides the cache tokens read by the accepted planning request by the context token count before reconstruction. A retry can exceed 100% when the provider also cached part of the planning message.
 
 Planning cards show how many conversation messages were included without storing a second copy of their contents.

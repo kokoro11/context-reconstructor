@@ -1,6 +1,6 @@
 /** Resolve script instructions into sparse edits, keeping tool exchanges replayable. */
 
-import { rowHead, rowTokens, type Edit, type RecordData, type RenderOptions, type Row } from "./history.ts";
+import { rowHead, rowTokens, type Edit, type RenderOptions, type Row } from "./history.ts";
 import { truncateJson } from "./json-truncate.ts";
 import { utf8Prefix } from "./prefix.ts";
 import { parseScript, type PlanRejection } from "./script.ts";
@@ -13,11 +13,10 @@ function exceedsThinkLimit(row: Row, limit: number): boolean {
 }
 
 function toolStub(row: Row, bytes: number): string | undefined {
-  if (row.block?.type !== "toolCall") return undefined;
-  if (!row.edit) return truncateJson(row.block.arguments, bytes);
+  if (row.block?.type === "toolCall") return truncateJson(row.block.arguments, bytes);
+  if (row.role !== "TOOLCALL") return undefined;
 
-  // Use the last saved edit rather than bringing discarded argument text back.
-  const previous = row.edit.text;
+  const previous = rowHead(row, Infinity);
   const start = previous.trimStart()[0];
   if (start !== "{" && start !== "[") return undefined;
   let args: unknown;
@@ -32,17 +31,15 @@ function toolStub(row: Row, bytes: number): string | undefined {
 function stub(row: Row, bytes: number): string {
   const json = toolStub(row, bytes);
   if (json !== undefined) return json;
-  const previous = row.edit?.text;
-  // Exclude the old marker before clipping so a second truncation cannot retain half of it.
-  const source = previous?.endsWith(MARKER)
-    ? previous.slice(0, Math.min(bytes + 1, previous.length - MARKER.length))
-    : rowHead(row, bytes + 1);
+  // Look past the budget so a previous truncation marker is removed as a whole.
+  const head = rowHead(row, bytes + MARKER.length + 1);
+  const source = head.endsWith(MARKER) ? head.slice(0, -MARKER.length) : head;
   return utf8Prefix(source, bytes) + MARKER;
 }
 
 export function resolvePlan(
   source: string, rows: readonly Row[],
-): { record: RecordData; options: RenderOptions & { changes: ReadonlyMap<string, Edit> } } | PlanRejection {
+): { options: RenderOptions & { changes: ReadonlyMap<string, Edit> }; warning?: string } | PlanRejection {
   const parsed = parseScript(source, rows);
   if ("reason" in parsed) return parsed;
   const { start, instructions, dropThinkLimit, summary, skipped } = parsed;
@@ -56,7 +53,7 @@ export function resolvePlan(
     const { block } = row;
     if (row.message.role === "toolResult" || block?.type === "toolCall" ||
         (row.message.role === "assistant" && edit?.summary) ||
-        (block?.type === "thinking" && block.thinkingSignature && !row.edit)) {
+        (block?.type === "thinking" && block.thinkingSignature)) {
       (toolTargets ??= []).push(index);
     }
   };
@@ -102,15 +99,9 @@ export function resolvePlan(
   if (edits.size || summary) {
     const toolHistory = edits.size && toolTargets ? planToolHistory(rows, toolTargets, edits, start, rangeSummaries) : {};
     if ("reason" in toolHistory) return toolHistory;
-    const { detached } = toolHistory;
     return {
-      record: {
-        version: 1, edits: [...edits], summary, rangeSummaries: rangeSummaries && [...rangeSummaries],
-        detached, warning: skipped,
-      },
-      options: {
-        changes: edits, summary, rangeSummaries, detached: detached && new Set(detached),
-      },
+      warning: skipped,
+      options: { changes: edits, summary, rangeSummaries, detached: toolHistory.detached },
     };
   }
   if (skipped) return { reason: skipped, retry: true };

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { contentText, getCurrentTools, type SimpleStreamOptions, type TranscriptContext } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { RECORD_TYPE } from "../extensions/context-reconstructor/history.ts";
+import { RECORD_TYPE } from "../extensions/context-reconstructor/checkpoint.ts";
 import { answerText, fixture, LONG_ANSWER, userText } from "./fixture.ts";
 
 function finalText(context: TranscriptContext): string {
@@ -102,7 +102,7 @@ test("a reused prefix drops images when image reading is turned off", async () =
   }
 });
 
-test("planning includes messages appended to the cache after the last provider request", async () => {
+test("planning includes saved messages after the last provider request", async () => {
   const { session, manager, faux, errors } = await fixture(false);
   try {
     let planning!: TranscriptContext;
@@ -119,7 +119,6 @@ test("planning includes messages appended to the cache after the last provider r
     await session.prompt("/reconstruct");
     await session.prompt("Continue.");
     manager.appendMessage({ role: "user", content: "Not sent yet.", timestamp: Date.now() });
-    await session.extensionRunner.emitContext(manager.buildSessionProjection().messages);
 
     await session.prompt("/reconstruct");
     assert.equal(answerText(planning), "Short evidence.\nReply after the last request.");

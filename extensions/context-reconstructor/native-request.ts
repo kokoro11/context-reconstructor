@@ -66,7 +66,7 @@ export function createNativeRequest(pi: ExtensionAPI) {
     start(ctx: ExtensionContext) {
       stop = watchRuntime(ctx, (model, context, options) => {
         if (!expected) return options;
-        // The outgoing cache can grow after this request; retain the length that was actually sent.
+        // Pi can append the assistant reply to its request list while streaming it.
         const snapshot: Snapshot = {
           ...expected, model, actual: normalizeContext(context).messages, messageCount: expected.messages.length, options, cache: undefined,
         };

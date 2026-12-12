@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { estimateTokens, SessionManager } from "@earendil-works/pi-coding-agent";
-import { RECORD_TYPE, sessionTokens, type RecordData } from "../extensions/context-reconstructor/history.ts";
+import { checkpoint } from "../extensions/context-reconstructor/checkpoint.ts";
+import { sessionTokens } from "../extensions/context-reconstructor/history.ts";
 import { jsonLength, jsonPrefix } from "../extensions/context-reconstructor/json-shape.ts";
 import { messageTokens } from "../extensions/context-reconstructor/token-size.ts";
 
@@ -46,30 +47,20 @@ test("session size uses a newer reply or checkpoint plus only the messages after
   session.appendMessage({ ...estimated, usage: { ...estimated.usage, totalTokens: 10_000 } });
   const followUp = { role: "user", content: "Continue", timestamp: 2 } as const;
   session.appendMessage(followUp);
-  assert.equal(sessionTokens(session, [], false), 10_002);
+  assert.equal(sessionTokens(session, []), 10_002);
 
-  session.appendCustomEntry(RECORD_TYPE, {
-    version: 1, edits: [], stats: { kept: 2, tokensBefore: 10_002, tokensAfter: 800 },
-  } satisfies RecordData);
+  session.appendCompaction("", null, 10_002, checkpoint([], {
+    script: "#1 start", kept: 2, dropped: 0, truncated: 1, summaries: 0, tokensBefore: 10_002, tokensAfter: 800,
+  }));
   session.appendMessage(followUp);
-  assert.equal(sessionTokens(session, [], true), 802);
+  assert.equal(sessionTokens(session, []), 802);
 });
 
-test("repeated token checks reuse the validation of a saved checkpoint", () => {
+test("an unrelated native compaction uses the current projection rather than earlier usage", () => {
   const session = SessionManager.inMemory(process.cwd());
-  let editReads = 0;
-  session.appendCustomEntry(RECORD_TYPE, {
-    version: 1,
-    get edits(): RecordData["edits"] {
-      editReads++;
-      return [["reply:0:0", { text: "Evidence." }]];
-    },
-    stats: { kept: 2, tokensBefore: 10_000, tokensAfter: 800 },
-  } satisfies RecordData);
-  assert.equal(sessionTokens(session, [], true), 800);
-  const firstReads = editReads;
-  assert.ok(firstReads > 0);
-
-  assert.equal(sessionTokens(session, [], true), 800);
-  assert.equal(editReads, firstReads);
+  const old = fauxAssistantMessage("Older evidence.");
+  session.appendMessage({ ...old, usage: { ...old.usage, totalTokens: 10_000 } });
+  session.appendCompaction("Keep a brief summary.", null, 10_000);
+  const { messages } = session.buildSessionProjection();
+  assert.equal(sessionTokens(session, messages), messageTokens(messages[0]));
 });
