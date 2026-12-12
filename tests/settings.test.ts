@@ -4,29 +4,27 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { contentText, getCurrentSystemMessage, getSystemMessageText, type TranscriptContext } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { readCheckpoint } from "../extensions/context-reconstructor/checkpoint.ts";
 import { answerText, fixture, LONG_ANSWER, userText } from "./fixture.ts";
 
-test("a reply below the reconstruction threshold needs no new session projection at settlement", async (t) => {
-  const { session, faux } = await fixture(t, false, {
-    "context-reconstructor": { trigger: { type: "context-tokens", value: 1500 } },
-  });
-  const buildProjection = SessionManager.prototype.buildSessionProjection;
-  let projections = 0;
-  t.after(() => {
-    SessionManager.prototype.buildSessionProjection = buildProjection;
-  });
-  faux.setResponses([() => {
-    // Begin after Pi has prepared the normal model request.
-    SessionManager.prototype.buildSessionProjection = function () {
-      projections++;
-      return buildProjection.call(this);
-    };
-    return fauxAssistantMessage("Short answer.");
-  }]);
-  await session.prompt("Short question.");
-  assert.equal(projections, 0);
+test("noMidRunTrigger waits for user input even when an extension starts another turn", async (t) => {
+  const { session, manager, faux } = await fixture(t, true, { "context-reconstructor": { noMidRunTrigger: true } });
+  faux.setResponses([
+    fauxAssistantMessage(LONG_ANSWER),
+    fauxAssistantMessage("Extension reply."),
+    (context) => {
+      assert.match(userText(context), /^#5 USER \[\d+ tok\] :Next question\.$/m);
+      return fauxAssistantMessage("#2 start\n#2 drop");
+    },
+    fauxAssistantMessage("Done."),
+  ]);
+  await session.prompt("First question.");
+  assert.equal(faux.state.callCount, 1);
+  await session.sendCustomMessage({ customType: "event", content: "Update", display: false }, { triggerTurn: true });
+  assert.equal(faux.state.callCount, 2);
+  assert.equal(manager.getBranch().some(readCheckpoint), false);
+  await session.prompt("Next question.");
+  assert.ok(manager.getBranch().some(readCheckpoint));
 });
 
 test("the default trigger uses the model's reserveTokens setting", async (t) => {
@@ -56,8 +54,8 @@ test("the default trigger uses the model's reserveTokens setting", async (t) => 
   ]);
   await session.prompt("First check.");
   await session.prompt("Second check.");
-  assert.ok(manager.getBranch().some(readCheckpoint));
   await session.prompt("Continue.");
+  assert.ok(manager.getBranch().some(readCheckpoint));
   assert.equal(faux.getPendingResponseCount(), 0);
 });
 
@@ -82,15 +80,16 @@ for (const trigger of [
       (context) => { outgoing = context; return fauxAssistantMessage("continued"); },
     ]);
     await session.prompt("first request");
-    assert.ok(manager.getBranch().some(readCheckpoint));
+    assert.equal(faux.state.callCount, 1);
     await session.prompt("continue");
+    assert.ok(manager.getBranch().some(readCheckpoint));
     assert.equal(answerText(outgoing), "evidence");
     assert.equal(userText(outgoing), "first request\ncontinue");
   });
 }
 
 for (const noMidRunTrigger of [undefined, false]) {
-  test(noMidRunTrigger === false ? "opt out to reconstruct between tool turns" : "wait for the full assistant run by default", async (t) => {
+  test(noMidRunTrigger === false ? "opt out to reconstruct between tool turns" : "wait for the next user prompt by default", async (t) => {
     const { session, faux } = await fixture(t, true, {
       "context-reconstructor": { noMidRunTrigger },
     });
@@ -117,9 +116,9 @@ for (const noMidRunTrigger of [undefined, false]) {
       reply, reply, reply,
     ]);
     await session.prompt("look it up");
-    assert.deepEqual(calls, noMidRunTrigger === false ? ["plan", "answer"] : ["answer", "plan"]);
+    assert.deepEqual(calls, noMidRunTrigger === false ? ["plan", "answer"] : ["answer"]);
     await session.prompt("follow-up request");
-    assert.equal(calls.at(-1), "follow-up");
+    assert.deepEqual(calls, noMidRunTrigger === false ? ["plan", "answer", "follow-up"] : ["answer", "plan", "follow-up"]);
     assert.equal(faux.getPendingResponseCount(), 0);
   });
 }

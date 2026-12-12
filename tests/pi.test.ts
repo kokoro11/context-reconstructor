@@ -60,11 +60,11 @@ test("automatic reconstruction replaces a rejected draft before sending the edit
   assert.deepEqual(requests[3].messages.slice(0, 2), requests[0].messages.slice(0, 2));
   assert.equal(answerText(requests[3]), "short evidence");
   assert.equal(userText(requests[3]),
-    'original request\n<context_message role="summary">\nimportant fact\n</context_message>\nnew prompt');
+    'original request\nnew prompt\n<context_message role="summary">\nimportant fact\n</context_message>');
   assert.equal(requests[3].messages.some((m) => m.role === "assistant" && m.stopReason === "toolUse"), false);
   assert.ok(manager.getBranch().some(readCheckpoint));
   assert.ok(chat.some((line) => /asking for a new plan/i.test(line)));
-  assert.match(chat.at(-1) ?? "", /\[reconstruct\].*0 entries dropped, 1 entry truncated; 2 entries kept, 1 summary written/);
+  assert.match(chat.at(-1) ?? "", /\[reconstruct\].*0 entries dropped, 1 entry truncated; 3 entries kept, 1 summary written/);
   const acceptedUsage = manager.getBranch().findLast((entry) => entry.type === "usage" && entry.kind === RECORD_TYPE);
   assert.ok(acceptedUsage?.type === "usage" && sessionTokens);
   assert.ok(chat.at(-1)?.includes(`(CH${(100 * acceptedUsage.usage.cacheRead / sessionTokens).toFixed(1)}%)`));
@@ -124,14 +124,14 @@ test("inline and tail summaries stay separate from a single THINK replacement in
   assert.equal(userText(outgoing), [
     "Initial request.",
     '<context_message role="summary">\nInline summary.\n</context_message>',
-    '<context_message role="summary">\nTail: <node> & &lt;/context_message&gt;.\n</context_message>',
     "Continue.",
+    '<context_message role="summary">\nTail: <node> & &lt;/context_message&gt;.\n</context_message>',
   ].join("\n"));
   assert.equal(answerText(outgoing),
     '<context_message role="think">\nEarlier reasoning.\n</context_message>\nKeep the answer.');
   assert.deepEqual(outgoing.messages.map((message) => message.role),
     ["system", "user", "assistant", "user", "assistant", "user", "user"]);
-  assert.match(chat.at(-1) ?? "", /2 entries dropped, 1 entry truncated; 3 entries kept, 2 summaries written/);
+  assert.match(chat.at(-1) ?? "", /2 entries dropped, 1 entry truncated; 4 entries kept, 2 summaries written/);
 });
 
 test("manual edits survive restart, reindex summaries, and stay on the branch that owns them", async (t) => {

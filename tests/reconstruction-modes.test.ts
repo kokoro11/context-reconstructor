@@ -7,11 +7,10 @@ import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai/providers/
 import { readCheckpoint } from "../extensions/context-reconstructor/checkpoint.ts";
 import { answerText, fixture, LONG_ANSWER, userText } from "./fixture.ts";
 
-for (const mode of ["before request", "after reply", "manual"] as const) {
+for (const mode of ["automatic", "manual"] as const) {
   test(`${mode} plans from saved messages and leaves downstream request rewrites transient`, async (t) => {
     const { session, manager, faux } = await fixture(t, false, {
       "context-reconstructor": {
-        noMidRunTrigger: mode !== "before request",
         trigger: mode === "manual" ? { type: "never" } : { type: "context-tokens", value: 1500 },
       },
     }, {
@@ -81,33 +80,6 @@ test("the first request can reconstruct the just-saved prompt", async (t) => {
   assert.ok(manager.getBranch().some(readCheckpoint));
   assert.ok(manager.getBranch().some((entry) => entry.type === "message" &&
     entry.message.role === "user" && contentText(entry.message.content) === original));
-});
-
-test("the next settlement handler previews the same reconstructed messages that Pi sends", async (t) => {
-  let preview: TranscriptContext["messages"] | undefined;
-  const { session, faux } = await fixture(t, true, undefined, {
-    extensions: [(pi) => {
-      pi.on("agent_before_settle", (event) => {
-        if (event.entries.some((entry) => entry.type === "compaction")) {
-          preview = event.context.llmMessages;
-        }
-      });
-    }],
-  });
-  let outgoing!: TranscriptContext;
-  faux.setResponses([
-    fauxAssistantMessage(LONG_ANSWER),
-    fauxAssistantMessage("#2 start\n#2 truncate :Brief evidence."),
-    (context) => {
-      outgoing = context;
-      return fauxAssistantMessage("Done.");
-    },
-  ]);
-  await session.prompt("Question.");
-  assert.ok(preview);
-  await session.prompt("Continue.");
-  assert.deepEqual(preview, outgoing.messages.slice(0, -1));
-  assert.equal(answerText(outgoing), "Brief evidence.");
 });
 
 test("manual reconstruction retries a draft that would increase the context", async (t) => {

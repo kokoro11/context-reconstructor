@@ -65,7 +65,7 @@ export function readSettings(pi: ExtensionAPI, warn: (message: string) => void):
   if (raw !== undefined && !isObject(raw)) warn("context-reconstructor must be an object. Using extension defaults.");
   if (isObject(raw)) {
     if (typeof raw.noMidRunTrigger === "boolean") settings.noMidRunTrigger = raw.noMidRunTrigger;
-    else if (raw.noMidRunTrigger !== undefined) warn("context-reconstructor.noMidRunTrigger must be a boolean. Automatic checks wait for run boundaries.");
+    else if (raw.noMidRunTrigger !== undefined) warn("context-reconstructor.noMidRunTrigger must be a boolean. Automatic checks wait for a user message.");
     if (typeof raw.prefixMode === "boolean") settings.prefixMode = raw.prefixMode;
     else if (raw.prefixMode !== undefined) warn("context-reconstructor.prefixMode must be a boolean. Using prefix mode.");
     if (typeof raw.summaryGuide === "string") settings.summaryGuide = raw.summaryGuide;

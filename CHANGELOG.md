@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- With the default `noMidRunTrigger: true`, automatic reconstruction now checks the threshold only when you send a message. If a reply crosses the threshold, the check waits for your next message.
 - Save each reconstructed conversation as a Pi compaction checkpoint. Requests, previews, and resumed sessions read the same checkpoint.
 - Build the edit index from saved messages across all trigger modes. Other extensions can still change outgoing requests without changing the saved reconstruction.
 - Earlier edit records remain in session files, but their edits are no longer applied. Run `/reconstruct` again to create a checkpoint in the new format.

@@ -47,11 +47,13 @@ test("the footer shows unknown usage after automatic reconstruction only on its 
   faux.setResponses([
     fauxAssistantMessage(LONG_ANSWER),
     fauxAssistantMessage("#2 start\n#2 truncate :Short evidence."),
+    fauxAssistantMessage("Next reply."),
   ]);
   await session.prompt("First question.");
-  const checkpoint = manager.getLeafEntry();
-  assert.ok(checkpoint && readCheckpoint(checkpoint) && checkpoint.parentId);
-  assert.match(footer(), /\?\/8\.2k/);
+  await session.prompt("Continue.");
+  const checkpoint = manager.getBranch().find(readCheckpoint);
+  assert.ok(checkpoint?.parentId);
+  assert.match(footer(), /\d+\.\d%\/8\.2k/);
 
   await session.navigateTree(checkpoint.parentId);
   assert.match(footer(), /\d+\.\d%\/8\.2k/);

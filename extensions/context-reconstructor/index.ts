@@ -1,36 +1,28 @@
-/** Plan and save reconstructions at Pi's request and session boundaries. */
+/** Run reconstructions on command or before eligible Pi requests. */
 
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import {
   SettingsManager,
-  type AgentBeforeSettleEvent,
-  type AgentEndEvent,
-  type CompactionEntryDraft,
   type ExtensionAPI,
   type ExtensionContext,
   type SessionProjection,
 } from "@earendil-works/pi-coding-agent";
-import { NOTICE_TYPE, readCheckpoint, RECORD_TYPE } from "./checkpoint.ts";
-import { registerEditorProgress } from "./editor-progress.ts";
+import { bindSessionContext, captureSessions, NOTICE_TYPE, readCheckpoint, RECORD_TYPE } from "./checkpoint.ts";
 import { indexHistory, sessionTokens, type Row } from "./history.ts";
-import { createNativeRequest } from "./native-request.ts";
 import { evaluatePlan } from "./plan.ts";
 import { MAX_PLAN_ATTEMPTS, PLAN_WINDOW_ERROR, preparePlan, requestScript, type PreviousAttempt } from "./planner.ts";
-import { registerHintPreview } from "./preview.ts";
-import { startReconstruction } from "./progress.ts";
-import { providerMessages, type PlannerModel } from "./request-context.ts";
-import { bindSessionContext, captureSessions } from "./session-context.ts";
+import { registerEditorProgress, startReconstruction } from "./progress.ts";
+import { createRequestContext, type PlannerModel } from "./request-context.ts";
 import { DEFAULT_SETTINGS, readSettings, threshold } from "./settings.ts";
-import { estimateHistoryTokens } from "./token-size.ts";
-import { registerTranscript, replyDetail, requestDetail, type CardDetail } from "./transcript.ts";
-import { bindCheckpointView } from "./tree.ts";
+import {
+  bindCheckpointView, registerHintPreview, registerTranscript, replyDetail, requestDetail, type CardDetail,
+} from "./transcript.ts";
 
 type ReconstructionOptions = {
   tokensBefore: number;
-  mode: "manual" | "beforeRequest" | "afterReply";
+  mode: "manual" | "automatic";
   instructions?: string;
   signal?: AbortSignal;
-  rows?: Row[];
 };
 
 function isConversationMessage(message: AgentMessage): boolean {
@@ -51,20 +43,14 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
   captureSessions();
   const notice = registerTranscript(pi);
   registerEditorProgress(pi);
-  const nativeRequest = createNativeRequest(pi);
+  const requests = createRequestContext(pi);
   let binding: ReturnType<typeof bindSessionContext>;
   let releaseView: (() => void) | undefined;
   let active: ReturnType<typeof startReconstruction> | undefined;
   let shuttingDown = false;
   let atUserStart = false;
-  let stopAfterReply: (() => void) | undefined;
   let lastAttempt: { entryId: string; tip: string; model: ExtensionContext["model"] } | undefined;
   let settings = DEFAULT_SETTINGS;
-
-  function disarmAfterReply(): void {
-    stopAfterReply?.();
-    stopAfterReply = undefined;
-  }
 
   function restore(): void {
     const run = active;
@@ -75,8 +61,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     }
     atUserStart = false;
     lastAttempt = undefined;
-    disarmAfterReply();
-    nativeRequest.clear();
+    requests.clear();
   }
 
   function alreadyAttempted(ctx: ExtensionContext): boolean {
@@ -104,48 +89,10 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     return true;
   }
 
-  function armAfterReply(event: AgentEndEvent, ctx: ExtensionContext): void {
-    disarmAfterReply();
-    const trigger = threshold(settings.trigger, pi, ctx.model);
-    if (trigger === Infinity || active) return;
-    const reply = event.messages.findLast((message) => message.role === "assistant");
-    if (!reply || reply.stopReason === "error" || reply.stopReason === "aborted" || alreadyAttempted(ctx)) return;
-    const manager = ctx.sessionManager;
-    const tip = manager.getLeafEntry()?.id;
-    const tokens = sessionTokens(manager, () => manager.buildSessionProjection().messages);
-    if (tokens <= trigger) return;
-
-    // Pi builds full branch previews merely because a boundary handler is registered.
-    // Keep the actionable event for eligible runs so Pi still owns continuations and its input queue.
-    stopAfterReply = pi.on("agent_before_settle", (event, ctx) => afterAssistant(event, ctx, tip, tokens));
-  }
-
-  async function afterAssistant(
-    event: AgentBeforeSettleEvent, ctx: ExtensionContext, tip: string | undefined, tokensAtEnd: number,
-  ) {
-    disarmAfterReply();
-    const { context, outcome } = event;
-    if (outcome !== "completed" || event.continue || context.pendingMessages.length || active) return;
-    const trigger = threshold(settings.trigger, pi, ctx.model);
-    if (trigger === Infinity) return;
-    const { contextMessages: messages, contextEntries: entries } = context;
-    const manager = ctx.sessionManager;
-    const rows = event.entries.length ? indexHistory(messages, settings.protectedMessages) : undefined;
-    const tokensBefore = rows ? estimateHistoryTokens(messages, rows)
-      : manager.getLeafEntry()?.id === tip ? tokensAtEnd : sessionTokens(manager, messages);
-    if (tokensBefore <= trigger || !claimAutomatic(entries, ctx)) {
-      return;
-    }
-    const draft = await reconstruct(messages, ctx, { mode: "afterReply", tokensBefore, rows });
-    if (draft) {
-      return { entries: [...event.entries, draft] };
-    }
-  }
-
   function shutdown(): void {
     shuttingDown = true;
     restore();
-    nativeRequest.stop();
+    requests.stop();
     binding?.release();
     binding = undefined;
     releaseView?.();
@@ -156,25 +103,21 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     history: AgentMessage[], rows: Row[], ctx: ExtensionContext, model: PlannerModel, instructions: string,
   ) {
     const requestSettings = SettingsManager.inMemory(pi.getSettings());
-    const blockImages = requestSettings.getBlockImages();
-    const { prefixMode, summaryGuide } = settings;
-    const native = prefixMode ? nativeRequest.forPlanning(ctx, model, history, blockImages)
-      : { model, messages: providerMessages(history, blockImages) };
-    const source = { ...native, prefixMode };
-    return { source, requestSettings, buildPrompt: preparePlan(source, rows, instructions, summaryGuide) };
+    const source = requests.forPlanning(ctx, model, history, requestSettings, settings.prefixMode);
+    return { source, requestSettings, buildPrompt: preparePlan(source, rows, instructions, settings.summaryGuide) };
   }
 
   function fail(reason: string, detail?: CardDetail): void {
     notice(`Reconstruction failed: ${reason}`, "error", detail);
   }
 
-  async function reconstruct(messages: AgentMessage[], ctx: ExtensionContext, options: ReconstructionOptions): Promise<CompactionEntryDraft | void> {
+  async function reconstruct(messages: AgentMessage[], ctx: ExtensionContext, options: ReconstructionOptions): Promise<void> {
     const model = ctx.model;
     if (!model) {
       return fail("Select a model before reconstructing.");
     }
     const { tokensBefore, mode, instructions = "" } = options;
-    const rows = options.rows ?? indexHistory(messages, settings.protectedMessages);
+    const rows = indexHistory(messages, settings.protectedMessages);
     if (rows.every((row) => row.protected)) {
       return;
     }
@@ -204,9 +147,6 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
         pi.appendUsage({ kind: RECORD_TYPE, model: response.model, provider: response.provider, usage: response.usage });
         const result = "script" in plan ? evaluatePlan(plan.script, rows, tokensBefore, response.usage.cacheRead) : plan;
         if (!("reason" in result)) {
-          if (mode === "afterReply") {
-            return { type: "compaction", summary: "", firstKeptEntryId: null, details: result };
-          }
           return binding!.save(result);
         }
         const { reason, retry } = result;
@@ -236,17 +176,17 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     restore();
     settings = readSettings(pi, (message) => notice(message, "warning"));
     binding = bindSessionContext(ctx.sessionManager, (signal) => beforeRequest(ctx, signal), (messages) => {
-      if (settings.prefixMode) nativeRequest.expect(ctx, messages);
+      if (settings.prefixMode) {
+        requests.expect(ctx, messages);
+      }
     }, shutdown);
     if (!binding) {
       notice("This Pi installation cannot read reconstruction checkpoints.", "warning");
       return;
     }
     if (ctx.mode === "tui") releaseView = bindCheckpointView(ctx.sessionManager);
-    if (settings.prefixMode) nativeRequest.start(ctx);
-    if (settings.noMidRunTrigger && settings.trigger.type !== "never") {
-      pi.on("agent_end", armAfterReply);
-      pi.on("agent_settled", disarmAfterReply);
+    if (settings.prefixMode) {
+      requests.start(ctx);
     }
   });
   pi.on("before_agent_start", (event) => {
@@ -314,7 +254,7 @@ export default function contextReconstructor(pi: ExtensionAPI): void {
     if (tokensBefore <= trigger) return;
     const { entries, messages } = projected ?? manager.buildSessionProjection();
     if (claimAutomatic(entries, ctx)) {
-      return reconstruct(messages, ctx, { mode: "beforeRequest", tokensBefore, signal });
+      return reconstruct(messages, ctx, { mode: "automatic", tokensBefore, signal });
     }
   }
 }

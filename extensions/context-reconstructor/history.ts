@@ -1,15 +1,13 @@
-/** Index Pi messages and render the edits for one reconstruction. */
+/** Index, measure and render the active conversation for reconstruction. */
 
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import type { AssistantMessage, TextContent } from "@earendil-works/pi-ai";
+import type { AssistantMessage } from "@earendil-works/pi-ai";
 import {
-  calculateContextTokens, sessionEntryToContextMessages, type ExtensionContext,
+  calculateContextTokens, estimateTokens, sessionEntryToContextMessages, type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { readCheckpoint, RECORD_TYPE } from "./checkpoint.ts";
-import { historyLabel, labelHistory, type HistoryLabel } from "./history-labels.ts";
-import { historyText, toolResultHistory } from "./history-markup.ts";
+import { historyHead, historyLabel, historyText, labelHistory, toolResultHistory, type HistoryLabel } from "./history-markup.ts";
 import { jsonLength, jsonPrefix } from "./json-shape.ts";
-import { estimateHistoryTokens, messageTokens } from "./token-size.ts";
 
 type AssistantBlock = AssistantMessage["content"][number];
 type ThinkingBlock = Extract<AssistantBlock, { type: "thinking" }>;
@@ -36,6 +34,59 @@ const ROLES = {
   bashExecution: "BASH",
   custom: "CUSTOM",
 } as const satisfies Record<string, Role>;
+
+/** Follow Pi's size convention without serializing full tool arguments. */
+export function messageTokens(message: AgentMessage, size = jsonLength): number {
+  if (message.role === "assistant") {
+    let chars = 0;
+    for (let i = 0; i < message.content.length; i++) {
+      const block = message.content[i];
+      if (block.type === "text") chars += block.text.length;
+      else if (block.type === "thinking") chars += block.thinking.length;
+      else chars += block.name.length + size(block.arguments);
+    }
+    return Math.ceil(chars / 4);
+  }
+  if (message.role === "system" && message.toolsAdded) {
+    const { content, sections, toolsAdded } = message;
+    let chars = 0;
+    if (typeof content === "string") {
+      chars = content.length;
+    } else {
+      for (let i = 0; i < content.length; i++) {
+        chars += content[i].text.length;
+      }
+    }
+    if (sections) {
+      const values = Object.values(sections);
+      for (let i = 0; i < values.length; i++) {
+        chars += values[i]?.length ?? 0;
+      }
+    }
+    return Math.ceil((chars + size(toolsAdded)) / 4);
+  }
+  return estimateTokens(message);
+}
+
+export function estimateHistoryTokens(
+  messages: readonly AgentMessage[], rows?: readonly Row[], changes?: ReadonlyMap<number, Edit>,
+): number {
+  let tokens = 0;
+  for (let i = 0; i < messages.length; i++) {
+    tokens += messageTokens(messages[i]);
+  }
+  if (!rows) {
+    return tokens;
+  }
+  for (let i = 0; i < rows.length; i++) {
+    const { block, reasoningTokens } = rows[i];
+    if (reasoningTokens !== undefined && block?.type === "thinking" && !changes?.has(i)) {
+      // Pi's estimate already includes the visible thinking text.
+      tokens += Math.max(0, reasoningTokens - Math.ceil(block.thinking.length / 4));
+    }
+  }
+  return tokens;
+}
 
 type SessionTail = Pick<ExtensionContext["sessionManager"], "getLeafEntry" | "getEntry">;
 
@@ -116,27 +167,9 @@ function matchesSelector(row: Row, selectors: ReadonlySet<string>): boolean {
     (selectors.has("TOOL") || selectors.has(`TOOL:${toolName(row)}`)));
 }
 
-function contentHead(content: string | readonly (TextContent | { type: "image" })[], limit: number): string {
-  if (typeof content === "string") return content.slice(0, limit);
-  let text = "";
-  for (const value of content) {
-    if (text.length >= limit) break;
-    if (text) text += "\n";
-    const part = value.type === "text" ? value.text : "[image]";
-    text += part.slice(0, limit - text.length);
-  }
-  return text;
-}
-
 function thinkingText(block: ThinkingBlock): string {
   // Bedrock may include readable text alongside the opaque reasoning marker.
   return block.redacted ? block.thinking.replace("[Reasoning redacted]", "").trim() : block.thinking;
-}
-
-function unwrap(text: string, limit: number): string {
-  const start = text.indexOf("\n") + 1;
-  const end = text.lastIndexOf("\n</context_message>");
-  return text.slice(start, Math.min(end < start ? text.length : end, start + limit));
 }
 
 export function rowHead(row: Row, limit: number, preview = false): string {
@@ -145,7 +178,7 @@ export function rowHead(row: Row, limit: number, preview = false): string {
     return prefix + rowHead(row, limit - prefix.length);
   }
   const { block, message } = row;
-  if (block?.type === "text") return row.label ? unwrap(block.text, limit) : block.text.slice(0, limit);
+  if (block?.type === "text") return historyHead(block.text, limit, !!row.label);
   if (block?.type === "thinking") return thinkingText(block).slice(0, limit);
   if (block?.type === "toolCall") return jsonPrefix(block.arguments, limit);
   switch (message.role) {
@@ -156,15 +189,7 @@ export function rowHead(row: Row, limit: number, preview = false): string {
       const head = `$ ${message.command}\n`.slice(0, limit);
       return head + message.output.slice(0, limit - head.length);
     }
-    default: {
-      if (!row.label) return contentHead(message.content, limit);
-      // Generated user history has one text block, except for tool results that retain images.
-      if (typeof message.content === "string") return unwrap(message.content, limit);
-      if (message.content.length === 1 && message.content[0].type === "text") return unwrap(message.content[0].text, limit);
-      const first = message.content[0];
-      const start = first?.type === "text" ? first.text.indexOf("\n") + 1 : 0;
-      return unwrap(contentHead(message.content, start + limit + "</context_message>".length + 1), limit);
-    }
+    default: return historyHead(message.content, limit, !!row.label);
   }
 }
 

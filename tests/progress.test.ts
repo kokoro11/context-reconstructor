@@ -104,10 +104,12 @@ test("Escape cancels automatic reconstruction without dropping Pi's queued follo
   faux.setResponses([
     fauxAssistantMessage(LONG_ANSWER),
     () => { started.resolve(); return plan.promise; },
+    fauxAssistantMessage("Second reply."),
     (context) => { outgoing = context; return fauxAssistantMessage("continued"); },
   ]);
+  await session.prompt("initial request");
   const idleBorder = editor.border();
-  const run = session.prompt("initial request");
+  const run = session.prompt("second request");
   await started.promise;
   assert.match(editor.border(), /^── . Reconstructing context/);
   await session.prompt("follow-up request", { streamingBehavior: "followUp" });
@@ -121,8 +123,8 @@ test("Escape cancels automatic reconstruction without dropping Pi's queued follo
   await run;
 
   assert.ok(outgoing);
-  assert.equal(answerText(outgoing), LONG_ANSWER);
-  assert.equal(userText(outgoing), "initial request\nfollow-up request");
+  assert.equal(answerText(outgoing), `${LONG_ANSWER}\nSecond reply.`);
+  assert.equal(userText(outgoing), "initial request\nsecond request\nfollow-up request");
   assert.equal(manager.getBranch().some(readCheckpoint), false);
   assert.ok(chat.some((line) => line.includes("Reconstruction was cancelled.")));
   assert.equal(editor.border(), idleBorder);

@@ -34,11 +34,11 @@ Choose a threshold that leaves room for the planning instructions, index, and re
 
 ## Check timing
 
-`noMidRunTrigger` defaults to `true`. Automatic checks happen before the first model request for a newly submitted user prompt and after the assistant finishes its full run, including continuations.
+`noMidRunTrigger` defaults to `true`. Pi checks the threshold only when you send a message, after saving it and before the first model request. If a reply or tool result crosses the threshold, reconstruction waits for your next message.
 
 After an automatic reconstruction attempt, the extension will not retry with unchanged conversation history and the same model. It becomes eligible again when the conversation changes or you switch models.
 
-Set it to `false` to check before every model request, including tool follow-ups and retries. In this mode there is no separate end-of-run check.
+Set it to `false` to check before every model request, including tool follow-ups and retries.
 
 All modes index the messages saved on the active branch. Before a request, that includes the latest prompt or completed tool results. Changes made only to the outgoing request run after reconstruction.
 

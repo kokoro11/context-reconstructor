@@ -60,7 +60,7 @@ After reconstruction, the built-in footer shows `?` for context usage until a mo
 
 ## Configuration
 
-Automatic reconstruction follows Pi's compaction threshold by default. Checks happen before a new user prompt's first model request and after the assistant finishes its full run.
+By default, Context Reconstructor checks Pi's compaction threshold only when you send a message, before the first model request.
 
 To choose a custom threshold and protect user/assistant messages from compaction, you can add this to your Pi `settings.json` or the project's `.pi/settings.json`:
 
